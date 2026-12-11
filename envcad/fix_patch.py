@@ -146,8 +146,9 @@ class SmartTextPlacer:
             for e in entities[self._scanned_count:]:
                 self.tracker.register_entity(e, margin=0)
             self._scanned_count = len(entities)
-        except Exception:
-            pass
+        except Exception as e:
+            # 登记失败会丢失文字避让能力，必须可见
+            print(f"[warn] 增量登记几何失败（文字避让受影响）: {e}")
     
     def _within_frame(self, x: float, y: float, w: float, h: float) -> bool:
         """检查位置是否在图框内。"""

@@ -335,6 +335,9 @@ def _list_domains():
     print(f"  详见 SKILL.md 文档中的 import 示例\n")
 
 
+DEFAULT_OUT_DIR = os.path.join(os.path.expanduser("~"), "Desktop", "envcad-output")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="envcad",
@@ -345,16 +348,14 @@ def main(argv=None):
     # 原有测试命令
     test_p = sub.add_parser("test", help="运行验收测试 t1~t5")
     test_p.add_argument("test", choices=["t1", "t2", "t3", "t4", "t5", "t6", "all"])
-    test_p.add_argument("--out", default=os.path.join(
-        os.path.expanduser("~"), "Desktop", "envcad-output"))
+    test_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     test_p.add_argument("--scale", type=float, default=None)
     test_p.add_argument("--cad", default=None)
 
     # 批量命令
     batch_p = sub.add_parser("batch", help="JSON配置批量出图")
     batch_p.add_argument("--config", required=True, help="JSON配置文件路径")
-    batch_p.add_argument("--out", default=os.path.join(
-        os.path.expanduser("~"), "Desktop", "envcad-output"))
+    batch_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     batch_p.add_argument("--scale", type=float, default=100.0)
     batch_p.add_argument("--cad", default=None,
                           help="推送到CAD：autocad/zwcad/gstarcad/bricscad")
@@ -367,8 +368,7 @@ def main(argv=None):
 
     # 全部验收测试捷径
     all_p = sub.add_parser("all", help="运行全部验收测试（等同 test all）")
-    all_p.add_argument("--out", default=os.path.join(
-        os.path.expanduser("~"), "Desktop", "envcad-output"))
+    all_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     all_p.add_argument("--scale", type=float, default=None)
     all_p.add_argument("--cad", default=None)
 
@@ -376,8 +376,7 @@ def main(argv=None):
     dom_p = sub.add_parser("domain", help="按领域出图")
     dom_p.add_argument("domain", choices=list(DOMAIN_REGISTRY.keys()))
     dom_p.add_argument("--function", default=None, help="指定函数名")
-    dom_p.add_argument("--out", default=os.path.join(
-        os.path.expanduser("~"), "Desktop", "envcad-output"))
+    dom_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     dom_p.add_argument("--scale", type=float, default=100.0)
     dom_p.add_argument("--cad", default=None)
     dom_p.add_argument("--size", default="A2",
@@ -393,8 +392,7 @@ def main(argv=None):
     # 参数化命令
     param_p = sub.add_parser("param", help="自然语言改参重出图（例：envcad param '层高3.6'）")
     param_p.add_argument("text", help="自然语言参数意图（例：絮凝池水深5m）")
-    param_p.add_argument("--out", default=os.path.join(
-        os.path.expanduser("~"), "Desktop", "envcad-output"))
+    param_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     param_p.add_argument("--scale", type=float, default=100.0)
     param_p.add_argument("--size", default="A2",
                          choices=["A0", "A1", "A2", "A3", "A4"],
@@ -406,8 +404,7 @@ def main(argv=None):
     annotate_p = sub.add_parser("annotate", help="一键标注（闭合轮廓智能分标+管径/坡度/流向+标高+图例+说明+批目录）")
     annotate_p.add_argument("--in", dest="input_dxf", default="",
                             help="待标注 DXF 文件或目录；目录则批处理所有 .dxf；省略则内置演示底图")
-    annotate_p.add_argument("--out", default=os.path.join(
-        os.path.expanduser("~"), "Desktop", "envcad-output"))
+    annotate_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     annotate_p.add_argument("--scale", type=float, default=100.0, help="出图比例倒数(1:100 填 100)")
     annotate_p.add_argument("--pipe", default="", help="管线标注 JSON(列表:{x1,y1,x2,y2,dn,slope,flow,angle})")
     annotate_p.add_argument("--el", default="", help="标高标注 JSON(列表:{x,y,value,side})")
@@ -415,21 +412,18 @@ def main(argv=None):
     annotate_p.add_argument("-r", "--recursive", action="store_true", help="批目录时递归子目录")
     annotate_p.add_argument("--ver", default="R2018", help="DXF版本 R2010/R2013/R2018")
     part_p = sub.add_parser("part", help="一键零件示例")
-    part_p.add_argument("--out", default=os.path.join(
-        os.path.expanduser("~"), "Desktop", "envcad-output"))
+    part_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     part_p.add_argument("--teeth", type=int, default=19, help="齿轮齿数")
     part_p.add_argument("--module", type=float, default=5.0, help="齿轮模数")
     part_p.add_argument("--type", default="gear", choices=["gear","shaft","bearing","key","pulley"],
                         help="零件类型: gear/shaft/bearing/key/pulley")
     part_p.add_argument("--ver", default="R2018", help="DXF版本")
     linetype_p = sub.add_parser("linetype", help="线型图层示例")
-    linetype_p.add_argument("--out", default=os.path.join(
-        os.path.expanduser("~"), "Desktop", "envcad-output"))
+    linetype_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     linetype_p.add_argument("--ver", default="R2018", help="DXF版本")
     component_p = sub.add_parser("component", help="列出可一键调用的组件模块")
     ps_p = sub.add_parser("paperspace", help="创建图纸空间布局（A3视口+标题栏）")
-    ps_p.add_argument("--out", default=os.path.join(
-        os.path.expanduser("~"), "Desktop", "envcad-output"))
+    ps_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     ps_p.add_argument("--paper", default="A2", choices=["A0","A1","A2","A3","A4"],
                         help="纸张尺寸")
     ps_p.add_argument("--project", default="", help="项目名")
@@ -450,8 +444,7 @@ def main(argv=None):
                             "elec/elec-bom(电气) plumb/plumb-bom(给排水) "
                             "hvac/hvac-bom(暖通) hyd/hyd-bom(液压) "
                             "proc/proc-bom(化工)")
-    doc_p.add_argument("--out", default=os.path.join(
-        os.path.expanduser("~"), "Desktop", "envcad-output"))
+    doc_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     doc_p.add_argument("--project", default="XX 工程", help="工程名称")
     # 结构 RC 梁参数
     doc_p.add_argument("--b", type=float, default=250.0, help="梁宽 mm")
@@ -522,8 +515,7 @@ def main(argv=None):
                                "wwtp/dust(环保) gear/shaft(机械) "
                                "load/cable/illum(电气) water/supply/drain(给排水) "
                                "cooling/duct(暖通) cylinder/pump(液压) pipe/hx(化工)")
-    design_p.add_argument("--out", default=os.path.join(
-        os.path.expanduser("~"), "Desktop", "envcad-output"))
+    design_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     design_p.add_argument("--project", default="", help="项目名")
     # 结构 RC 梁
     design_p.add_argument("--b", type=float, default=250.0, help="梁宽 mm")
@@ -592,8 +584,7 @@ def main(argv=None):
                               "activated_carbon活性炭吸附/chimney烟囱/duct风管/fan风机")
     equip_p.add_argument("--level", default="B", choices=["A", "B", "C"],
                          help="出图级别: A外形2张 / B详图6张 / C成套8张")
-    equip_p.add_argument("--out", default=os.path.join(
-        os.path.expanduser("~"), "Desktop", "envcad-output"))
+    equip_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     equip_p.add_argument("--scale", type=float, default=100.0)
     equip_p.add_argument("--project", default=None, help="工程名称")
     equip_p.add_argument("--cad", default=None,

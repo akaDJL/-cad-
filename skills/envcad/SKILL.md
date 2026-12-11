@@ -1,31 +1,32 @@
 ---
 name: envcad
 description: "跨行业国标工程制图 CAD 技能：基于 ezdxf 生成符合 GB 国标（GB/T 17450、GB/T 50001、GB/T 1182、GB/T 324、GB 50010 等）的 DXF 工程图，覆盖建筑/土木/结构/桥梁/基础/机械/环保(水处理·大气·固废·环评)/电气/给排水/暖通/液压/P&ID/农业食品/电子半导体/能源化工/测绘GIS 等 16+ 行业，含 GD&T 形位公差、焊接符号、表面粗糙度、BOM、剖面、钢筋、图纸模板、修订标记等标准标注，并可通过 COM 桥接推送 AutoCAD/ZWCAD。当用户要求生成 CAD 图纸、画工程图、出 DXF、标注形位公差/焊接/粗糙度、材料明细表、污水处理/沉淀池/管网平剖面图、液压原理图、电气控制图、给排水/暖通图、P&ID 流程图，或推送到 AutoCAD 时使用。Use when the user asks to generate CAD drawings, DXF files, engineering blueprints, piping/sedimentation tank/WWTP drawings, GD&T/weld/roughness symbols, BOM, HVAC/electrical/plumbing/P&ID diagrams, or push to AutoCAD."
-version: "1.5"
+version: "1.5.6"
 license: MIT
-homepage: https://gitee.com/Funkidragon99/cad1.0
+homepage: https://github.com/akaDJL/-cad-
 author: CAD助手
 ---
 
-# envcad — CAD助手（二集集成・v1.5）
+# envcad — CAD助手（二集集成・v1.5.6）
 
 ## Overview
 
 envcad 是**跨行业工程制图** CAD 插件。覆盖 16+ 行业，90+ 标准模块
 工程实战工具，基于 text-to-cad-main + multiCAD-mcp 二大开源内核。
-其中 18 个领域支持 CLI 快捷调用（`envcad domain <domain> --function <func>`），
+其中 52 个领域支持 CLI 快捷调用（`envcad domain <domain> --function <func>`），
 11 个组件模块通过 Python API 导入使用（见下方示例）。
 
 > v1.2 砍掉 SynapsCAD（GPL-3.0），许可证 MIT。
 > v1.3 深度挖掘 ezdxf，新增 GD&T/焊接/粗糙度/BOM/剖面/公差。
 > v1.4 新增土木/暖通/液压三行业。
-> v1.5 新增电气/给排水/P&ID + 土木结构/桥梁/基础工程 CLI 领域 + 自动联网搜索策略 + 高级标注/技术说明/图纸模板/修订标记。hydraulic/electrical/plumbing/pid 接入 CLI。机械模块从5函数升级到18函数(齿轮/轴/轴承/弹簧/连接件全系)。19 领域 104 个 CLI 函数 + 11 个 Python API 模块。
+> v1.5 新增电气/给排水/P&ID + 土木结构/桥梁/基础工程 CLI 领域 + 自动联网搜索策略 + 高级标注/技术说明/图纸模板/修订标记。hydraulic/electrical/plumbing/pid 接入 CLI。机械模块从5函数升级到18函数(齿轮/轴/轴承/弹簧/连接件全系)。共 52 领域 319 个 CLI 函数 + 11 个 Python API 模块。
+> v1.5.6 修复 t5 调节池 NameError + 统一版本号 1.5.6 + 修正仓库地址为 GitHub akaDJL/-cad-。
 
 **版本区分（重要）**：
 
 | 版本 | 路径 | 定位 |
 |------|------|------|
-| **二集版 v1.5** (本 Skill) | `桌面\凹凸cad小助手（二集）v1.5` | 二集版：text-to-cad + multiCAD-mcp + 国标规范 + 行业标注，MIT 许可证 |
+| **二集版 v1.5.6** (本 Skill) | `桌面\凹凸cad小助手（二集）v1.5` | 二集版：text-to-cad + multiCAD-mcp + 国标规范 + 行业标注，MIT 许可证 |
 | 三集版 v2.1 | `桌面\凹凸cad小助手（三集）v1.1 - 副本` | 旧版：含 SynapsCAD（GPL-3.0），已弃用 |
 | 非三集版 v1.1 | `桌面\凹凸cad助手 v1.1` | 基础版：text-to-cad + multiCAD-mcp，无规范层 |
 
@@ -155,7 +156,7 @@ cd "{PACKAGE_DIR}"
 {PYTHON} -c "import sys; sys.path.insert(0,'.'); sys.argv=['envcad','t2']; from envcad.cli import main; main()"
 # ... t3, t4, t5 同理
 
-# NEW v1.5: 领域快捷出图（89个函数覆盖18个领域）
+# NEW v1.5: 领域快捷出图（319个函数覆盖52个领域）
 {PYTHON} -c "import sys; sys.path.insert(0,'.'); sys.argv=['envcad','domain','structural','--function','steel_frame']; from envcad.cli import main; main()"
 {PYTHON} -c "import sys; sys.path.insert(0,'.'); sys.argv=['envcad','domain','bridge','--function','box_girder']; from envcad.cli import main; main()"
 {PYTHON} -c "import sys; sys.path.insert(0,'.'); sys.argv=['envcad','domain','hydraulic','--function','pump']; from envcad.cli import main; main()"

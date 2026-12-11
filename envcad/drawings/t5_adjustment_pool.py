@@ -58,6 +58,9 @@ def gen_t5a(out_dir: str, scale: float = 100.0) -> str:
                        inlet_il=-0.500, outlet_il=-1.200, water_level=-0.300, name="调节池")
     doc, _, tracker = new_drawing(scale, return_tracker=True)
     _draw(doc, scale, p, "调节池平剖面图（第一步 8×5×4m）", "T5-01", tracker=tracker)
+    info = FrameInfo(title="调节池平剖面图（第一步 8×5×4m）", drawing_no="T5-01",
+                     scale_str=f"1:{int(scale)}", project="边界容错测试", unit="环保工程",
+                     designer="envcad", date="2026.07")
     return save_dxf_autofit(doc, os.path.join(out_dir, "T5a_调节池_第一步_8x5x4.dxf"), scale, info, tracker)
 
 
@@ -69,6 +72,9 @@ def gen_t5b(out_dir: str, scale: float = 100.0) -> str:
     p.extra_req = ["内壁做环氧树脂玻璃钢两布三油防腐。"]
     doc, _, tracker = new_drawing(scale, return_tracker=True)
     _draw(doc, scale, p, "调节池平剖面图（第二步 8×6×4m 进水-0.800）", "T5-02", tracker=tracker)
+    info = FrameInfo(title="调节池平剖面图（第二步 8×6×4m 进水-0.800）", drawing_no="T5-02",
+                     scale_str=f"1:{int(scale)}", project="边界容错测试", unit="环保工程",
+                     designer="envcad", date="2026.07")
     return save_dxf_autofit(doc, os.path.join(out_dir, "T5b_调节池_第二步_8x6x4_防腐.dxf"), scale, info, tracker)
 
 

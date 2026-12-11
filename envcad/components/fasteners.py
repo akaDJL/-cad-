@@ -135,8 +135,9 @@ def _load_backfill() -> None:
         try:
             with open(_BACKFILL_PATH, "r", encoding="utf-8") as f:
                 _BACKFILL.update(json.load(f))
-        except Exception:
-            pass
+        except Exception as e:
+            # 沉淀文件损坏/不可读：不阻塞启动，但告知用户联网沉淀丢失
+            print(f"[warn] 读取联网沉淀 {_BACKFILL_PATH} 失败: {e}")
 
 
 def _save_backfill() -> None:
@@ -146,8 +147,9 @@ def _save_backfill() -> None:
         os.makedirs(os.path.dirname(_BACKFILL_PATH), exist_ok=True)
         with open(_BACKFILL_PATH, "w", encoding="utf-8") as f:
             json.dump(_BACKFILL, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+    except Exception as e:
+        # 联网沉淀落盘失败：后续联网结果不会跨会话复用，但要告知
+        print(f"[warn] 保存联网沉淀 {_BACKFILL_PATH} 失败: {e}")
 
 
 def _verify_from_hits(kind_key: str, hits: List) -> Dict[str, float]:

@@ -716,5 +716,6 @@ def _track_new_entities(tracker, msp, before):
     try:
         for e in list(msp)[before:]:
             tracker.register_entity(e, margin=0)
-    except Exception:
-        pass
+    except Exception as e:
+        # 登记失败会丢失几何避让，必须可见
+        print(f"[warn] 登记几何失败（碰撞避让受影响）: {e}")

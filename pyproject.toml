@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "envcad"
-version = "1.5"
+version = "1.5.6"
 description = "跨行业国标工程制图插件（集成 text-to-cad / multiCAD-mcp，覆盖建筑/土木/结构/机械/环保/电气/给排水/暖通/液压/化工及农业食品·电子半导体·能源化工·测绘GIS·桥梁·土壤修复·环境应急·环评等 16+ 行业，国标 DXF 引擎 + COM 桥接）"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -27,9 +27,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://gitee.com/Funkidragon99/cad1.0"
-Repository = "https://gitee.com/Funkidragon99/cad1.0"
-Documentation = "https://gitee.com/Funkidragon99/cad1.0/blob/main/USAGE.md"
+Homepage = "https://github.com/akaDJL/-cad-"
+Repository = "https://github.com/akaDJL/-cad-"
+Documentation = "https://github.com/akaDJL/-cad-/blob/main/USAGE.md"
 
 [project.optional-dependencies]
 cad = ["pywin32"]            # multiCAD-mcp COM 桥接（AutoCAD/ZWCAD）
