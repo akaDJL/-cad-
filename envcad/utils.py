@@ -28,6 +28,31 @@ def round_xy(x: float, y: float, prec: float = DEFAULT_PRECISION) -> Tuple[float
 
 
 # 兼容别名：各模块中 _r 函数的统一实现
+
+def add_spline_compat(msp, pts, dxfattribs=None, degree: int = 3):
+    """跨 ezdxf 版本的样条添加（v1.6 修复）。
+
+    ezdxf ≥1.4 的 add_spline 签名变为 add_spline(fit_points=None, degree=3,
+    dxfattribs=None)，不再接受 points= 关键字。旧代码
+    `msp.add_spline(points=pts, ...)` 会抛
+    TypeError: add_spline() got an unexpected keyword argument 'points'。
+    这里统一走 fit_points（点即拟合点，视觉上与旧行为一致）。
+    """
+    dxfattribs = dxfattribs or {}
+    # 新签名优先：fit_points
+    try:
+        return msp.add_spline(fit_points=pts, degree=degree,
+                              dxfattribs=dxfattribs)
+    except TypeError:
+        pass
+    # 极老版本回退：points
+    try:
+        return msp.add_spline(points=pts, dxfattribs=dxfattribs)
+    except TypeError:
+        # 最后兜底：控制点帧
+        return msp.add_spline_control_frame(fit_points=pts,
+                                            dxfattribs=dxfattribs)
+
 _r = round_xy
 _r.__doc__ = "兼容别名：圆整坐标对（与 round_xy 相同）"
 

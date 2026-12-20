@@ -7,7 +7,7 @@ from __future__ import annotations
 import math
 from typing import List, Optional, Tuple
 from ezdxf.enums import TextEntityAlignment
-from ..utils import _r, _tri
+from ..utils import _r, _tri, add_spline_compat
 
 def draw_prestressed_beam(msp, origin, span=12.0, depth=0.8, width=0.3, scale=100.0, label="", params=None, layer="结构", tracker=None):
     """预应力梁立面。span/depth/width m; params: tendons/grade/force"""
@@ -16,7 +16,7 @@ def draw_prestressed_beam(msp, origin, span=12.0, depth=0.8, width=0.3, scale=10
     # 预应力筋（抛物线形）
     pts=[(ox+L*0.05,oy+H*0.85),"ctl",(ox+L*0.3,oy+H*0.25),(ox+L*0.5,oy+H*0.15),(ox+L*0.7,oy+H*0.25),(ox+L*0.95,oy+H*0.85)]
     ctl_pts=[(ox+L*0.05,oy+H*0.85),(ox+L*0.3,oy+H*0.25),(ox+L*0.5,oy+H*0.15),(ox+L*0.7,oy+H*0.25),(ox+L*0.95,oy+H*0.85)]
-    try:msp.add_spline(points=ctl_pts,dxfattribs={"layer":"细实线"})
+    try:add_spline_compat(msp,ctl_pts,dxfattribs={"layer":"细实线"})
     except Exception:msp.add_lwpolyline(ctl_pts,close=False,dxfattribs={"layer":"细实线"})
     # 锚具
     for ax in [ox+L*0.05,ox+L*0.95]:

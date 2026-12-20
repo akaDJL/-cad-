@@ -140,6 +140,56 @@ PARAM_REGISTRY: Dict[str, Dict[str, Dict[str, Tuple[str, str, Any]]]] = {
             "shaft_diameter":  ("float",  "轴孔 mm",          40.0),
             "groove_angle":    ("float",  "槽角 (°)",         38.0),
         },
+        # v1.6 新增：补齐别名表里出现但未注册参数的机械构件，
+        # 否则 resolve_intent 在 Step 2 找不到 param，直接返回 None（"参数化不生效"）。
+        "helical_gear": {
+            "m":               ("float",  "模数 mm",          5.0),
+            "z":               ("int",    "齿数",             20),
+            "b":               ("float",  "齿宽 mm",          25.0),
+            "beta":            ("float",  "螺旋角 (°)",       15.0),
+        },
+        "bevel_gear": {
+            "m":               ("float",  "模数 mm",          5.0),
+            "z1":              ("int",    "小齿轮齿数",       20),
+            "z2":              ("int",    "大齿轮齿数",       30),
+        },
+        "worm_gear": {
+            "m":               ("float",  "模数 mm",          4.0),
+            "z1":              ("int",    "蜗杆头数",         2),
+            "z2":              ("int",    "蜗轮齿数",         30),
+            "q":               ("float",  "直径系数",         10.0),
+        },
+        "spline_shaft": {
+            "d":               ("float",  "外径 mm",          40.0),
+            "z":               ("int",    "齿数",             6),
+            "L":               ("float",  "长度 mm",          80.0),
+        },
+        "compression_spring": {
+            "d":               ("float",  "簧丝直径 mm",      20.0),
+            "D":               ("float",  "中径 mm",          60.0),
+            "n":               ("int",    "圈数",             6),
+            "free_length":     ("float",  "自由高度 mm",      80.0),
+        },
+        "extension_spring": {
+            "d":               ("float",  "簧丝直径 mm",      15.0),
+            "D":               ("float",  "中径 mm",          40.0),
+            "n":               ("int",    "圈数",             10),
+            "free_length":     ("float",  "自由长度 mm",      100.0),
+        },
+        "cam_disk": {
+            "r_base":          ("float",  "基圆半径 mm",      30.0),
+            "r_lobe":          ("float",  "凸起半径 mm",      45.0),
+            "n_lobes":         ("int",    "凸起数",           1),
+        },
+        "chain_sprocket": {
+            "z":               ("int",    "齿数",             16),
+            "p":               ("float",  "节距 mm",          12.7),
+        },
+        "coupling": {
+            "d":               ("float",  "轴孔直径 mm",      40.0),
+            "L":               ("float",  "长度 mm",          100.0),
+            "c_type":          ("str",    "类型 rigid/flexible", "rigid"),
+        },
     },
     # ── 土木结构 ──
     "structural": {
@@ -303,17 +353,33 @@ _CN_PARAM_ALIASES = {
 
 # 构件/设备中文名 → (domain, func_alias)
 _CN_DOMAIN_ALIASES = {
-    # 机械
+    # 机械（注意：更长的名字必须能胜出，见 resolve_intent 的最长匹配逻辑）
+    "斜齿轮":    ("mechanical",  "helical_gear"),
+    "螺旋齿轮":  ("mechanical",  "helical_gear"),
+    "锥齿轮":    ("mechanical",  "bevel_gear"),
+    "伞齿轮":    ("mechanical",  "bevel_gear"),
+    "蜗轮蜗杆":  ("mechanical",  "worm_gear"),
+    "蜗轮":      ("mechanical",  "worm_gear"),
+    "蜗杆":      ("mechanical",  "worm_gear"),
+    "直齿轮":    ("mechanical",  "spur_gear"),
     "齿轮":      ("mechanical",  "spur_gear"),
-    "轴":        ("mechanical",  "shaft"),
+    "花键轴":    ("mechanical",  "spline_shaft"),
+    "花键":      ("mechanical",  "spline_shaft"),
     "阶梯轴":    ("mechanical",  "shaft"),
+    "轴":        ("mechanical",  "shaft"),
     "平键":      ("mechanical",  "key"),
     "键":        ("mechanical",  "key"),
-    "轴承":      ("mechanical",  "bearing"),
     "滚动轴承":  ("mechanical",  "bearing"),
+    "轴承":      ("mechanical",  "bearing"),
     "皮带轮":    ("mechanical",  "pulley"),
     "带轮":      ("mechanical",  "pulley"),
     "V带轮":     ("mechanical",  "pulley"),
+    "压缩弹簧":  ("mechanical",  "compression_spring"),
+    "拉伸弹簧":  ("mechanical",  "extension_spring"),
+    "弹簧":      ("mechanical",  "compression_spring"),
+    "凸轮":      ("mechanical",  "cam_disk"),
+    "链轮":      ("mechanical",  "chain_sprocket"),
+    "联轴器":    ("mechanical",  "coupling"),
     # 暖通
     "风管":      ("hvac",        "duct_plan"),
     "风管剖面":  ("hvac",        "duct_section"),
@@ -495,12 +561,21 @@ def resolve_intent(text: str) -> Optional[dict]:
 
     if val_match:
         raw_val = float(val_match.group(1))
-        # 单位换算：如果原文本含 "mm" 或 "毫米"，单位是 mm
-        if re.search(r'[mM]{2}|毫米|mm', text_lower) and result["param"] in (
-            "bore", "stroke", "diameter"
-        ):
+        # v1.6 修复：单位换算必须按 domain 区分。
+        # 建筑/结构/暖通等以「米」为参数单位，机械一律以「毫米」为参数单位。
+        # 原实现只按参数名（length/width/height…）判断，导致机械的
+        # "轴长150mm" 被当作建筑参数，150 > 100 → 换算成 0.15（应为 150）。
+        is_mech = result.get("domain") == "mechanical"
+        has_mm = re.search(r'[mM]{2}|毫米', text_lower) is not None
+        if is_mech:
+            # 机械：一律毫米。若文本是 "1.5m"/"1.5米" 才换算成 mm。
+            if re.search(r'\d\s*(?:m|米)(?!m)', text_lower) and not has_mm:
+                result["value"] = raw_val * 1000.0
+            else:
+                result["value"] = raw_val
+        elif has_mm and result["param"] in ("bore", "stroke", "diameter"):
             result["value"] = raw_val  # 保持 mm
-        # 如果参数描述含 m，且数值 > 100 → 可能是 mm 转 m
+        # 建筑类：参数描述含 m，且数值 > 100 → 可能是 mm 转 m
         elif result["param"] in ("depth", "length", "width", "height", "span",
                                   "floor_height", "wall_thickness", "slab_thickness"):
             if raw_val > 100:

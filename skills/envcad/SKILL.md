@@ -1,13 +1,13 @@
 ---
 name: envcad
 description: "跨行业国标工程制图 CAD 技能：基于 ezdxf 生成符合 GB 国标（GB/T 17450、GB/T 50001、GB/T 1182、GB/T 324、GB 50010 等）的 DXF 工程图，覆盖建筑/土木/结构/桥梁/基础/机械/环保(水处理·大气·固废·环评)/电气/给排水/暖通/液压/P&ID/农业食品/电子半导体/能源化工/测绘GIS 等 16+ 行业，含 GD&T 形位公差、焊接符号、表面粗糙度、BOM、剖面、钢筋、图纸模板、修订标记等标准标注，并可通过 COM 桥接推送 AutoCAD/ZWCAD。当用户要求生成 CAD 图纸、画工程图、出 DXF、标注形位公差/焊接/粗糙度、材料明细表、污水处理/沉淀池/管网平剖面图、液压原理图、电气控制图、给排水/暖通图、P&ID 流程图，或推送到 AutoCAD 时使用。Use when the user asks to generate CAD drawings, DXF files, engineering blueprints, piping/sedimentation tank/WWTP drawings, GD&T/weld/roughness symbols, BOM, HVAC/electrical/plumbing/P&ID diagrams, or push to AutoCAD."
-version: "1.5.6"
+version: "1.6.0"
 license: MIT
 homepage: https://github.com/akaDJL/-cad-
 author: CAD助手
 ---
 
-# envcad — CAD助手（二集集成・v1.5.6）
+# envcad — CAD助手（二集集成・v1.6.0）
 
 ## Overview
 
@@ -20,13 +20,20 @@ envcad 是**跨行业工程制图** CAD 插件。覆盖 16+ 行业，90+ 标准�
 > v1.3 深度挖掘 ezdxf，新增 GD&T/焊接/粗糙度/BOM/剖面/公差。
 > v1.4 新增土木/暖通/液压三行业。
 > v1.5 新增电气/给排水/P&ID + 土木结构/桥梁/基础工程 CLI 领域 + 自动联网搜索策略 + 高级标注/技术说明/图纸模板/修订标记。hydraulic/electrical/plumbing/pid 接入 CLI。机械模块从5函数升级到18函数(齿轮/轴/轴承/弹簧/连接件全系)。共 52 领域 319 个 CLI 函数 + 11 个 Python API 模块。
-> v1.5.6 修复 t5 调节池 NameError + 统一版本号 1.5.6 + 修正仓库地址为 GitHub akaDJL/-cad-。
+> v1.5.6 修复 t5 调节池 NameError + 统一版本号 + 修正仓库地址为 GitHub akaDJL/-cad-。
+> **v1.6.0 机械建模专项修复**（28 项回归测试由 25 失败 → 28 全通过）：
+> $INSUNITS 13(微米)→4(毫米)；`scale` 不再乘进几何尺寸（只影响字高/间距）；
+> 三维 Cone 参数错位（h=30 出 5mm）、齿轮齿槽未贯穿、阶梯轴长度校验、圆筒罐多实体；
+> 螺栓装配自下而上真实堆叠（垫圈贴板、螺杆进螺母）；阶梯轴键槽随 origin 平移；
+> 轴承滚珠去重、凸轮 n_lobes 生效、平键长度严格等于 L、锥齿轮轴严格 90°；
+> 新增 `draw_pulley`（原 part --type pulley 用弹簧冒充）；
+> 新增 `envcad verify` 几何自检（15 组 / 31 项断言：单位·尺寸·实体有效性）。
 
 **版本区分（重要）**：
 
 | 版本 | 路径 | 定位 |
 |------|------|------|
-| **二集版 v1.5.6** (本 Skill) | `桌面\凹凸cad小助手（二集）v1.5` | 二集版：text-to-cad + multiCAD-mcp + 国标规范 + 行业标注，MIT 许可证 |
+| **二集版 v1.6.0** (本 Skill) | `桌面\凹凸cad小助手（二集）v1.5` | 二集版：text-to-cad + multiCAD-mcp + 国标规范 + 行业标注，MIT 许可证 |
 | 三集版 v2.1 | `桌面\凹凸cad小助手（三集）v1.1 - 副本` | 旧版：含 SynapsCAD（GPL-3.0），已弃用 |
 | 非三集版 v1.1 | `桌面\凹凸cad助手 v1.1` | 基础版：text-to-cad + multiCAD-mcp，无规范层 |
 
@@ -65,7 +72,8 @@ envcad 是**跨行业工程制图** CAD 插件。覆盖 16+ 行业，90+ 标准�
 
 | 方式 | 模块 | 命令 |
 |------|------|------|
-| **CLI 快捷命令** | `all` `list` `param` | `envcad all` / `envcad param "层高3.6"` |
+| **CLI 快捷命令** | `all` `list` `param` `verify` | `envcad all` / `envcad param "层高3.6"` |
+| **几何自检** | 单位/尺寸/实体有效性 | `envcad verify` / `envcad verify --dxf x.dxf` |
 | **CLI 领域快捷调用** | `building` `mechanical` `hvac` `structural` `bridge` `foundation` `hydraulic` `electrical` `plumbing` `pid` 及环保 11 领域 | `envcad domain <domain> --function <func>` |
 | **参数化桥接** | `engine/parametric_bridge.py` | `from envcad.engine.parametric_bridge import resolve_intent, apply_and_redraw` |
 | **Python API 导入** | `gdt` `bom` `dim` `dimensions` `symbols` `templates` `views` `markup` `notes` `rebar` `image_bridge` | `from envcad.standards.xxx import draw_xxx` |

@@ -217,7 +217,10 @@ def new_drawing(scale: float = 100.0, setup_std: bool = True,
     doc.units = MM
 
     # 设置单位头变量
-    doc.header["$INSUNITS"] = 13          # 13 = mm
+    # $INSUNITS: 0=无单位 1=英寸 2=英尺 4=毫米 5=厘米 6=米 13=微米
+    # v1.6 修复：原写 13（微米），使 AutoCAD 按微米解释模型空间坐标，
+    # 与 ezdxf.units.MM(=4) 冲突 → 同一图形在不同入口插入时相差 10^6 倍。
+    doc.header["$INSUNITS"] = 4           # 4 = 毫米（与 doc.units = MM 一致）
     doc.header["$LUNITS"] = 2             # 十进制
     doc.header["$LUPREC"] = HEADER_LUPREC  # 线性精度
     doc.header["$AUNITS"] = 0             # 十进制度

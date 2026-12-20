@@ -17,7 +17,7 @@ import math
 from typing import List, Optional, Tuple, Union
 
 from ezdxf.enums import TextEntityAlignment
-from ..utils import _r, _tri
+from ..utils import _r, _tri, add_spline_compat
 
 
 # ══════════════════════════════════════════════════════════
@@ -81,7 +81,7 @@ def draw_spline_outline(msp, points: List[Tuple[float, float]],
         return draw_outline(msp, points, closed=False, scale=scale,
                              layer=layer, label=label, tracker=tracker)
 
-    msp.add_spline(points=pts, dxfattribs={"layer": layer})
+    add_spline_compat(msp, pts, dxfattribs={"layer": layer})
 
     if label:
         cx = sum(p[0] for p in pts) / len(pts)
@@ -295,21 +295,42 @@ def draw_custom_assembly(msp, components: List[dict],
     参数:
         components: 组件列表 [{"origin":(x,y), "draw_fn":..., "label":...}, ...]
         connections: 连接线 [{"from":(x1,y1),"to":(x2,y2),"type":"pipe","label":"DN50"}, ...]
+
+    v1.6 修复：原实现只读 comp["shapes"]，完全忽略 comp["draw_fn"]，
+    导致调用方按文档传 draw_fn 时什么都画不出来（实体数 0）。
+    现在 draw_fn 优先：以 origin 为基点调用该绘图函数；无 draw_fn 时回退 shapes。
     """
     s = scale
     bbox = {"x": [], "y": []}
 
     for comp in components:
         origin = comp.get("origin", (0, 0))
+        draw_fn = comp.get("draw_fn")
         shapes = comp.get("shapes", [])
         ports = comp.get("ports", [])
         clabel = comp.get("label", "")
         cparams = comp.get("params", {})
 
-        end = draw_custom_component(
-            msp, origin, shapes=shapes, ports=ports,
-            scale=scale, label=clabel, params=cparams,
-            layer=layer, tracker=tracker)
+        if callable(draw_fn):
+            # 直接调用外部绘图函数（如 mech.draw_stepped_shaft）
+            kw = {"scale": scale, "label": clabel}
+            if layer:
+                kw["layer"] = layer
+            if tracker is not None:
+                kw["tracker"] = tracker
+            kw.update(cparams)
+            try:
+                end = draw_fn(msp, origin, **kw)
+            except TypeError:
+                # 目标函数不接受 layer/tracker 等可选参数，退化为最小签名
+                end = draw_fn(msp, origin, scale=scale)
+            if not isinstance(end, (tuple, list)) or len(end) < 2:
+                end = origin
+        else:
+            end = draw_custom_component(
+                msp, origin, shapes=shapes, ports=ports,
+                scale=scale, label=clabel, params=cparams,
+                layer=layer, tracker=tracker)
 
         bbox["x"].append(origin[0] * s)
         bbox["x"].append(end[0])

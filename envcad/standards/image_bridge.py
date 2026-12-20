@@ -12,6 +12,7 @@ from ezdxf.enums import TextEntityAlignment
 
 # 碰撞检测增强：复用 annotate 的文字避让逻辑
 from .annotate import _t, _estimate_text_width, _round_xy
+from ..utils import add_spline_compat
 
 
 def draw_from_image_estimate(msp, origin, items: List[dict],
@@ -134,7 +135,7 @@ def draw_from_image_estimate(msp, origin, items: List[dict],
             pts = [(ox + p[0] * ratio * s, oy + p[1] * ratio * s)
                    for p in item.get("points", [])]
             if len(pts) >= 3:
-                msp.add_spline(points=pts, dxfattribs={"layer": ilayer})
+                add_spline_compat(msp, pts, dxfattribs={"layer": ilayer})
 
         elif itype == "text":
             tx = ox + item.get("x", 0) * ratio * s

@@ -422,6 +422,10 @@ def main(argv=None):
     linetype_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     linetype_p.add_argument("--ver", default="R2018", help="DXF版本")
     component_p = sub.add_parser("component", help="列出可一键调用的组件模块")
+    verify_p = sub.add_parser("verify", help="机械建模几何自检（单位/尺寸/实体有效性）")
+    verify_p.add_argument("--dxf", default="", help="额外校验指定 DXF 的单位与坐标量级")
+    verify_p.add_argument("--quiet", action="store_true", help="只输出失败项")
+
     ps_p = sub.add_parser("paperspace", help="创建图纸空间布局（A3视口+标题栏）")
     ps_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     ps_p.add_argument("--paper", default="A2", choices=["A0","A1","A2","A3","A4"],
@@ -718,6 +722,8 @@ def main(argv=None):
         return 0
     elif args.command == "annotate":
         return _run_annotate(args)
+    elif args.command == "verify":
+        return _run_verify(args)
     elif args.command == "part":
         _demo_part(args.out, args.teeth, args.module, args.ver, args.type)
     elif args.command == "linetype":
@@ -1203,13 +1209,52 @@ def _run_annotate(args):
 
 
 
+def _run_verify(args):
+    """机械建模几何自检（v1.6 新增）。
+
+    跑一遍 L1 图纸级（单位/坐标量级）、L2 零件级（尺寸/装配关系）、
+    L3 实体级（实体数/有效性）检查，有失败则返回退出码 1，
+    便于接入 CI 或提交前检查。
+    """
+    from .engine.geometry_check import (
+        run_all_mechanical_checks, check_drawing, format_report)
+    results = run_all_mechanical_checks()
+    if getattr(args, "dxf", ""):
+        results.append(check_drawing(args.dxf))
+    report = format_report(results)
+    if getattr(args, "quiet", False):
+        failed = [r for r in results if not r.ok]
+        if failed:
+            print("\n".join(r.summary() for r in failed))
+        else:
+            print(f"全部通过（{len(results)} 组 / "
+                  f"{sum(r.passed for r in results)} 项断言）")
+    else:
+        print(report)
+    return 0 if all(r.ok for r in results) else 1
+
+
 def _demo_part(out, teeth=19, module=5.0, ver="R2018", ptype="gear"):
+    """一键零件示例。
+
+    v1.6 修复：
+      1) 原来用 ezdxf.new(ver) 裸建，未设单位，DXF 默认按无单位/英寸解释
+         → 同一零件在不同入口插入相差极大。改为与 new_drawing 一致设 mm；
+      2) pulley（带轮）原来直接调 draw_compression_spring 冒充，现改为
+         真正的带轮画法（轮毂+轮缘+辐板）。
+    """
     import ezdxf, os
+    from ezdxf.units import MM
     from envcad.standards.mechanical import (
         draw_spur_gear, draw_stepped_shaft, draw_rolling_bearing,
-        draw_key, draw_compression_spring,
+        draw_key, draw_pulley,
     )
-    doc = ezdxf.new(ver); msp = doc.modelspace()
+    doc = ezdxf.new(ver)
+    doc.units = MM
+    doc.header["$INSUNITS"] = 4          # 4 = 毫米
+    doc.header["$LUNITS"] = 2
+    doc.header["$LUPREC"] = 2
+    msp = doc.modelspace()
     if ptype == "gear":
         draw_spur_gear(msp, (50, 50), z=teeth, m=module)
         tag = f"齿数={teeth} 模数={module}"
@@ -1223,8 +1268,8 @@ def _demo_part(out, teeth=19, module=5.0, ver="R2018", ptype="gear"):
         draw_key(msp, (50, 50))
         tag = "平键"
     elif ptype == "pulley":
-        draw_compression_spring(msp, (50, 50))  # spring as pulley stand-in
-        tag = f"弹簧(零件)"
+        draw_pulley(msp, (50, 50))
+        tag = "V带轮"
     else:
         draw_spur_gear(msp, (50, 50), z=teeth, m=module)
         tag = f"齿数={teeth}"
