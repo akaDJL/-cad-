@@ -765,6 +765,35 @@ def draw_spring_washer(msp, center, scale: float, spec: str = "M10",
 
 # ─── 螺栓组件（螺栓+垫圈+螺母装配图）─────────────────────
 
+def _washer_section(msp, x0, cy, s, spec, washer_type, orientation="h"):
+    """在装配剖视中画一个垫圈的剖面（上下两块矩形截面）。
+
+    返回垫圈在装配方向上的厚度（图纸单位，已乘 scale）。
+    """
+    p = get_washer_params(spec, washer_type)
+    d1, d2, h = p["d1"], p["d2"], p["h"]
+    t = h * s
+    if orientation == "h":
+        # 上下两块截面：内径 d1/2 到外径 d2/2，沿轴向宽 h
+        _rect(msp, x0, cy + d1 / 2 * s, t, (d2 - d1) / 2 * s, "粗实线")
+        _rect(msp, x0, cy - d2 / 2 * s, t, (d2 - d1) / 2 * s, "粗实线")
+        if washer_type == "spring":
+            # 弹簧垫圈：开口斜线特征
+            _line(msp, (x0, cy - d2 / 2 * s),
+                  (x0 + t, cy - d2 / 2 * s + t * 0.6), "细实线")
+            _line(msp, (x0, cy + d2 / 2 * s),
+                  (x0 + t, cy + d2 / 2 * s - t * 0.6), "细实线")
+    else:
+        _rect(msp, cy + d1 / 2 * s, x0, (d2 - d1) / 2 * s, t, "粗实线")
+        _rect(msp, cy - d2 / 2 * s, x0, (d2 - d1) / 2 * s, t, "粗实线")
+        if washer_type == "spring":
+            _line(msp, (cy - d2 / 2 * s, x0),
+                  (cy - d2 / 2 * s + t * 0.6, x0 + t), "细实线")
+            _line(msp, (cy + d2 / 2 * s, x0),
+                  (cy + d2 / 2 * s - t * 0.6, x0 + t), "细实线")
+    return t
+
+
 def draw_bolt_assembly(msp, center, scale: float, spec: str = "M10",
                        length: float = 30.0, grip: float = 20.0,
                        orientation: str = "h",
@@ -775,6 +804,11 @@ def draw_bolt_assembly(msp, center, scale: float, spec: str = "M10",
     自动计算需要的螺栓长度（取标准值）。
     center: 螺栓头部底面中心
     返回 (末端中心, 规格标注位置)
+
+    v1.6.1 修复：原实现只计算了平垫/弹垫的厚度 h_flat / h_spring，却从未
+    画出垫圈（报告：components.fasteners 的螺栓组件仍未绘出两种垫圈）。
+    现按装配顺序 头 → 被连接件 → 弹簧垫圈 → 平垫圈 → 螺母 实际绘出两个垫圈
+    的剖面（每垫圈上下各一块截面），并按垫圈+螺母实际厚度校验杆长。
     """
     s = scale
     p = get_bolt_params(spec, length)
@@ -788,18 +822,29 @@ def draw_bolt_assembly(msp, center, scale: float, spec: str = "M10",
     h_spring = wp_spring["h"]
     m_nut = np["m"]
 
+    # 杆长必须覆盖：夹紧厚度 + 两垫圈 + 螺母（不足时自动加长并告警）
+    needed = grip + h_spring + h_flat + m_nut
+    L_draw = float(length)
+    if L_draw < needed - 1e-6:
+        print(f"[warn] 螺栓 {spec} 长度 {length} mm 不足以穿过 夹紧 {grip} + "
+              f"弹垫 {h_spring} + 平垫 {h_flat} + 螺母 {m_nut} = {needed:.1f} mm，"
+              f"按 {needed:.1f} mm 绘制")
+        L_draw = needed
+
     cx, cy = center
+    k = p["k"]
+    stack = (h_spring + h_flat) * s   # 两垫圈总厚度（图纸单位）
 
     if orientation == "h":
         # 被连接件（简化为两个矩形剖面）
         plate_w = d * 4 * s
         plate_h = grip / 2 * s
-        _rect(msp, cx + p["k"] * s, cy - plate_w / 2,
+        _rect(msp, cx + k * s, cy - plate_w / 2,
               plate_h, plate_w, "中实线")
-        _rect(msp, cx + p["k"] * s + plate_h, cy - plate_w / 2,
+        _rect(msp, cx + k * s + plate_h, cy - plate_w / 2,
               plate_h, plate_w, "中实线")
         # 剖面线
-        for px in [cx + p["k"] * s, cx + p["k"] * s + plate_h]:
+        for px in [cx + k * s, cx + k * s + plate_h]:
             try:
                 hatch = msp.add_hatch(color=7, dxfattribs={"layer": "剖面线"})
                 hatch.paths.add_polyline_path(
@@ -810,28 +855,33 @@ def draw_bolt_assembly(msp, center, scale: float, spec: str = "M10",
             except Exception as _e:
                 print(f'[WARNING] fasteners.py: {_e}')
 
-        # 螺栓（穿过被连接件）
-        draw_hex_bolt(msp, center, scale, spec, length, "h",
+        # 螺栓（穿过被连接件，按有效杆长绘制）
+        draw_hex_bolt(msp, center, scale, spec, L_draw, "h",
                       label=None, tracker=tracker)
 
-        # 螺母（在杆末端）
-        nut_cx = cx + (p["k"] + length - m_nut) * s
+        # 垫圈：先弹簧垫圈，再平垫圈（贴在被连接件端面上）
+        x_face = cx + (k + grip) * s
+        t_s = _washer_section(msp, x_face, cy, s, spec, "spring", "h")
+        t_f = _washer_section(msp, x_face + t_s, cy, s, spec, "flat", "h")
+
+        # 螺母（紧贴平垫圈）
+        nut_cx = x_face + t_s + t_f
         draw_hex_nut(msp, (nut_cx, cy), scale, spec, "h",
                      label=None, tracker=tracker)
 
         # 中心线
         _line(msp, (cx - 2 * s, cy),
-              (cx + (p["k"] + length + 5) * s, cy), "点画线")
+              (cx + (k + L_draw + 5) * s, cy), "点画线")
 
-        end = (cx + (p["k"] + length) * s, cy)
+        end = (cx + (k + L_draw) * s, cy)
     else:
         plate_w = d * 4 * s
         plate_h = grip / 2 * s
-        _rect(msp, cx - plate_w / 2, cy - p["k"] * s - plate_h * 2,
+        _rect(msp, cx - plate_w / 2, cy - k * s - plate_h * 2,
               plate_w, plate_h, "中实线")
-        _rect(msp, cx - plate_w / 2, cy - p["k"] * s - plate_h,
+        _rect(msp, cx - plate_w / 2, cy - k * s - plate_h,
               plate_w, plate_h, "中实线")
-        for py in [cy - p["k"] * s - plate_h * 2, cy - p["k"] * s - plate_h]:
+        for py in [cy - k * s - plate_h * 2, cy - k * s - plate_h]:
             try:
                 hatch = msp.add_hatch(color=7, dxfattribs={"layer": "剖面线"})
                 hatch.paths.add_polyline_path(
@@ -842,22 +892,30 @@ def draw_bolt_assembly(msp, center, scale: float, spec: str = "M10",
             except Exception as _e:
                 print(f'[WARNING] fasteners.py: {_e}')
 
-        draw_hex_bolt(msp, center, scale, spec, length, "v",
+        draw_hex_bolt(msp, center, scale, spec, L_draw, "v",
                       label=None, tracker=tracker)
-        nut_cy = cy - (p["k"] + length - m_nut) * s
+
+        # 垫圈（竖直向下）：弹簧垫圈 → 平垫圈（轴线在 x=cx，截面沿 x 展开）
+        y_face = cy - (k + grip) * s
+        t_s = _washer_section(msp, y_face - h_spring * s, cx, s, spec, "spring", "v")
+        t_f = _washer_section(msp, y_face - (h_spring + h_flat) * s, cx,
+                              s, spec, "flat", "v")
+
+        # 螺母（紧贴平垫圈；draw_hex_nut 竖直模式以传入 center 为上端面）
+        nut_cy = y_face - (h_spring + h_flat) * s
         draw_hex_nut(msp, (cx, nut_cy), scale, spec, "v",
                      label=None, tracker=tracker)
         _line(msp, (cx, cy + 2 * s),
-              (cx, cy - (p["k"] + length + 5) * s), "点画线")
-        end = (cx, cy - (p["k"] + length) * s)
+              (cx, cy - (k + L_draw + 5) * s), "点画线")
+        end = (cx, cy - (k + L_draw) * s)
 
     if label:
-        _t(msp, f"{spec}×{int(length)}", (cx + (p["k"] + length) * s / 2,
+        _t(msp, f"{spec}×{int(round(L_draw))}", (cx + (k + L_draw) * s / 2,
            cy + d * 3 * s), 3.5 * s,
            align=TextEntityAlignment.MIDDLE_CENTER,
            layer="文字", tracker=tracker)
 
-    return end, (cx + (p["k"] + length) * s / 2, cy + d * 3 * s)
+    return end, (cx + (k + L_draw) * s / 2, cy + d * 3 * s)
 
 
 # ─── 批量生成规格列表 ────────────────────────────────────

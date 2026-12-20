@@ -113,6 +113,13 @@ def check_drawing(path: str, expect_units: int = 4) -> CheckResult:
     r.expect("$INSUNITS（4=毫米）", doc.header.get("$INSUNITS"), expect_units)
     r.expect("ezdxf doc.units", doc.units, expect_units)
 
+    # v1.6.1：空白图纸不能通过自检（原实现只看单位头，空 DXF 也会 PASS）。
+    entities = list(doc.modelspace())
+    r.expect_true("模型空间非空（至少 1 个图元）", len(entities) > 0,
+                  f"模型空间 0 个图元（空白图纸）")
+    if not entities:
+        return r
+
     # 坐标量级：找出所有图元的最大坐标，防止「毫米画成米」或「微米量级」
     max_abs = 0.0
     for e in doc.modelspace():
@@ -235,7 +242,7 @@ def check_cam_lobes(n_lobes: int = 4, r_base: float = 30.0,
 
 
 def check_bearing_balls() -> CheckResult:
-    """滚动轴承：滚珠中心必须互不重合。"""
+    """滚动轴承：滚珠中心必须互不重合，且任意两圆不得相交（圆心距 ≥ 半径之和）。"""
     from ..standards import mechanical as mech
     r = CheckResult(name="2D 滚动轴承")
     ms = _new_ms(1)
@@ -245,6 +252,32 @@ def check_bearing_balls() -> CheckResult:
     r.expect_true("滚珠中心互不重合",
                   len(set(centers)) == len(centers),
                   f"{len(centers)} 个圆 / {len(set(centers))} 个唯一位置")
+    # v1.6.1：新增相邻圆不相交检查（原报告：球径 11.2 mm、中心距仅 6 mm）
+    worst = None
+    for i in range(len(balls)):
+        for j in range(i + 1, len(balls)):
+            a, b = balls[i], balls[j]
+            dist = a.dxf.center.distance(b.dxf.center)
+            gap = dist - (a.dxf.radius + b.dxf.radius)
+            if worst is None or gap < worst[0]:
+                worst = (gap, dist, a.dxf.radius + b.dxf.radius)
+    if worst is not None:
+        r.expect_true("任意两圆不相交（圆心距 ≥ 半径之和）", worst[0] >= -1e-6,
+                      f"最小间距 {worst[0]:.3f} mm（圆心距 {worst[1]:.3f} < 半径和 {worst[2]:.3f}）")
+    # 截面不越出边界：滚珠必须完整落在轴承外圈矩形内（x 向宽度、y 向直径）
+    rects = [list(p.get_points("xy")) for p in ms.query("LWPOLYLINE")]
+    if rects and balls:
+        xs = [q[0] for r_ in rects for q in r_]
+        ys = [q[1] for r_ in rects for q in r_]
+        bx0, bx1, by0, by1 = min(xs), max(xs), min(ys), max(ys)
+        outside = []
+        for c in balls:
+            cx, cy, rad = c.dxf.center.x, c.dxf.center.y, c.dxf.radius
+            if (cx - rad < bx0 - 1e-6 or cx + rad > bx1 + 1e-6
+                    or cy - rad < by0 - 1e-6 or cy + rad > by1 + 1e-6):
+                outside.append((round(cx, 2), round(cy, 2), round(rad, 2)))
+        r.expect_true("滚珠不越出轴承边界", not outside,
+                      f"{len(outside)} 个圆越界（外框 x[{bx0:.1f},{bx1:.1f}] y[{by0:.1f},{by1:.1f}]）：{outside[:3]}")
     return r
 
 
@@ -322,6 +355,29 @@ def check_spring_coils(n: int = 8, d: float = 20.0, D: float = 60.0,
     r.expect_true("簧丝截面中心互不重合",
                   len(set(c8)) == len(c8),
                   f"{len(c8)} 个 / {len(set(c8))} 唯一")
+    # v1.6.1：簧丝截面（圆）不得相交（原报告：丝径 20 mm、间距仅 12 mm）
+    ms = _new_ms(1)
+    mech.draw_compression_spring(ms, (0, 0), d=d, D=D, n=n,
+                                 free_length=free_length, scale=1)
+    circles = list(ms.query("CIRCLE"))
+    worst = None
+    for i in range(len(circles)):
+        for j in range(i + 1, len(circles)):
+            a, b = circles[i], circles[j]
+            gap = a.dxf.center.distance(b.dxf.center) - (a.dxf.radius + b.dxf.radius)
+            if worst is None or gap < worst[0]:
+                worst = (gap, a.dxf.center.distance(b.dxf.center),
+                         a.dxf.radius + b.dxf.radius)
+    if worst is not None:
+        r.expect_true("簧丝截面不相交（圆心距 ≥ 半径之和）", worst[0] >= -1e-6,
+                      f"最小间距 {worst[0]:.3f} mm（圆心距 {worst[1]:.3f} < 半径和 {worst[2]:.3f}）")
+    # 截面不越出边界：簧丝圆必须落在自由高度 [0, free_length] 内
+    if circles:
+        outside = [c for c in circles
+                   if c.dxf.center.x - c.dxf.radius < -1e-6
+                   or c.dxf.center.x + c.dxf.radius > free_length + 1e-6]
+        r.expect_true("簧丝截面不越出自由高度边界", not outside,
+                      f"{len(outside)} 个圆越界（[0, {free_length}]）")
     return r
 
 
@@ -431,23 +487,47 @@ def run_all_mechanical_checks() -> List[CheckResult]:
         check_spring_coils(8),
         check_pulley_is_not_spring(),
     ]
-    # 3D 部分需要 build123d，未装则跳过
+    # 3D 部分需要 build123d，未装则跳过（但必须给出可见提示，不能静默）
     try:
         from . import step_bridge as st
         bd = st._bd()
+    except ImportError as e:
+        r = CheckResult(name="3D STEP 实体（build123d）")
+        r.warn(f"跳过 3D 检查：{e}")
+        results.append(r)
+        return results
+
+    # v1.6.1：圆锥检查改走 StepAssembly.add_cone（原直接 bd.Cone(10,5,30)
+    # 绕过了 add_cone 的参数修正逻辑，测的不是产品代码路径）
+    try:
+        asm = st.StepAssembly("cone-check")
+        cone = asm.add_cone(10, 30)
         results.append(check_step_shape(
-            bd.Cone(10, 5, 30), "3D 圆锥 r=10 h=30",
-            expect_size=(20, 20, 30)))
-        results.append(check_step_shape(
-            st.make_stepped_shaft_3d([40, 55, 40, 30], [60, 35, 45, 25]),
-            "3D 阶梯轴 165×55×55", expect_size=(165, 55, 55)))
-        results.append(check_step_shape(
-            st.make_cyl_tank_3d(100, 200), "3D 圆筒罐 D100 H200",
-            expect_solids=1))
-        results.append(check_gear_slot_through(25.0))
-        results.append(check_gear_slot_through(6.0))
-    except ImportError:
-        pass
+            cone, "3D 圆锥 r=10 h=30", expect_size=(20, 20, 30)))
+    except Exception as e:
+        rc = CheckResult(name="3D 圆锥 r=10 h=30")
+        rc.failures.append(("生成圆锥", "成功", f"异常 {e}"))
+        results.append(rc)
+
+    for _fn, _args, _name, _kw in [
+        (st.make_stepped_shaft_3d, ([40, 55, 40, 30], [60, 35, 45, 25]),
+         "3D 阶梯轴 165×55×55", {"expect_size": (165, 55, 55)}),
+        (st.make_cyl_tank_3d, (100, 200), "3D 圆筒罐 D100 H200",
+         {"expect_solids": 1}),
+    ]:
+        try:
+            results.append(check_step_shape(_fn(*_args), _name, **_kw))
+        except Exception as e:
+            rc = CheckResult(name=_name)
+            rc.failures.append(("生成实体", "成功", f"异常 {e}"))
+            results.append(rc)
+    for b in (25.0, 6.0):
+        try:
+            results.append(check_gear_slot_through(b))
+        except Exception as e:
+            rc = CheckResult(name=f"3D 齿轮齿槽贯穿 b={b}")
+            rc.failures.append(("齿槽贯穿检查", "成功", f"异常 {e}"))
+            results.append(rc)
     return results
 
 

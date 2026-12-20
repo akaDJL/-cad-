@@ -194,8 +194,18 @@ def test_python_api_component(module_path, func_name, kwargs):
 # ══════════════════════════════════════════════════════════════
 
 def test_version_consistency(envcad_mod):
-    """验证版本号一致。"""
-    assert envcad_mod.__version__ == "1.5", f"envcad __version__ 应为 1.5，实际 {envcad_mod.__version__}"
+    """验证版本号一致（从 pyproject.toml 读取期望版本，不再写死）。"""
+    import re
+    from pathlib import Path
+    pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    expected = None
+    if pyproject.exists():
+        m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.M)
+        if m:
+            expected = m.group(1)
+    assert expected, "pyproject.toml 中未找到 version"
+    assert envcad_mod.__version__ == expected, (
+        f"envcad __version__ 应为 {expected}，实际 {envcad_mod.__version__}")
 
 
 # ══════════════════════════════════════════════════════════════

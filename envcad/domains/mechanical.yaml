@@ -24,3 +24,8 @@ functions:
   cam_disk: "draw_cam_disk"
   chain_sprocket: "draw_chain_sprocket"
   coupling: "draw_coupling"
+  pulley: "draw_pulley"
+  shaft: "draw_stepped_shaft"
+  bearing: "draw_rolling_bearing"
+  bevel_gear: "draw_bevel_gear_pair"
+  worm_gear: "draw_worm_gear_pair"

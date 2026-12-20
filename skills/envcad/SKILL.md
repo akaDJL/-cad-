@@ -1,13 +1,13 @@
 ---
 name: envcad
 description: "跨行业国标工程制图 CAD 技能：基于 ezdxf 生成符合 GB 国标（GB/T 17450、GB/T 50001、GB/T 1182、GB/T 324、GB 50010 等）的 DXF 工程图，覆盖建筑/土木/结构/桥梁/基础/机械/环保(水处理·大气·固废·环评)/电气/给排水/暖通/液压/P&ID/农业食品/电子半导体/能源化工/测绘GIS 等 16+ 行业，含 GD&T 形位公差、焊接符号、表面粗糙度、BOM、剖面、钢筋、图纸模板、修订标记等标准标注，并可通过 COM 桥接推送 AutoCAD/ZWCAD。当用户要求生成 CAD 图纸、画工程图、出 DXF、标注形位公差/焊接/粗糙度、材料明细表、污水处理/沉淀池/管网平剖面图、液压原理图、电气控制图、给排水/暖通图、P&ID 流程图，或推送到 AutoCAD 时使用。Use when the user asks to generate CAD drawings, DXF files, engineering blueprints, piping/sedimentation tank/WWTP drawings, GD&T/weld/roughness symbols, BOM, HVAC/electrical/plumbing/P&ID diagrams, or push to AutoCAD."
-version: "1.6.0"
+version: "1.6.1"
 license: MIT
 homepage: https://github.com/akaDJL/-cad-
 author: CAD助手
 ---
 
-# envcad — CAD助手（二集集成・v1.6.0）
+# envcad — CAD助手（二集集成・v1.6.1）
 
 ## Overview
 
@@ -27,13 +27,23 @@ envcad 是**跨行业工程制图** CAD 插件。覆盖 16+ 行业，90+ 标准�
 > 螺栓装配自下而上真实堆叠（垫圈贴板、螺杆进螺母）；阶梯轴键槽随 origin 平移；
 > 轴承滚珠去重、凸轮 n_lobes 生效、平键长度严格等于 L、锥齿轮轴严格 90°；
 > 新增 `draw_pulley`（原 part --type pulley 用弹簧冒充）；
-> 新增 `envcad verify` 几何自检（15 组 / 31 项断言：单位·尺寸·实体有效性）。
+> 新增 `envcad verify` 几何自检（15 组 / 35 项断言：单位·尺寸·实体有效性·圆截面不相交/不越界）。
+> **v1.6.1 复测修复**（44 项针对性测试由 10 通过 → 44 全通过）：
+> 轴承滚珠/压缩·拉伸弹簧丝按间距约束直径不再相交；螺栓杆长严格随 L；
+> 自然语言参数化 14/14（yaml 补 pulley/shaft/bearing/bevel_gear/worm_gear 映射、
+> 参数别名补圈数/凸起数/长度、按注册表类型强制 int、不支持参数过滤、失败返回码 1）；
+> 图框/标题栏重绘按句柄精确清除，图名不再重复；二维阶梯轴单段/段数校验与键槽贴面；
+> `check_drawing` 空白图不通过 + 新增圆不相交检查、圆锥检查改走 `StepAssembly.add_cone`、
+> 缺 build123d 时给出可见告警；`StepAssembly.add_box/add_cylinder/add_sphere/add_cone`
+> 同时兼容旧位置参数与新 label 在前调用；`part --type` 统一文档初始化（audit 零修复）
+> 并按零件尺寸选显示比例；`components.fasteners.draw_bolt_assembly` 实绘平垫+弹垫；
+> 齿宽/蜗杆头数/轴承类型/中心孔类型等参数改动均有可见图形变化。
 
 **版本区分（重要）**：
 
 | 版本 | 路径 | 定位 |
 |------|------|------|
-| **二集版 v1.6.0** (本 Skill) | `桌面\凹凸cad小助手（二集）v1.5` | 二集版：text-to-cad + multiCAD-mcp + 国标规范 + 行业标注，MIT 许可证 |
+| **二集版 v1.6.1** (本 Skill) | `桌面\凹凸cad小助手（二集）v1.5` | 二集版：text-to-cad + multiCAD-mcp + 国标规范 + 行业标注，MIT 许可证 |
 | 三集版 v2.1 | `桌面\凹凸cad小助手（三集）v1.1 - 副本` | 旧版：含 SynapsCAD（GPL-3.0），已弃用 |
 | 非三集版 v1.1 | `桌面\凹凸cad助手 v1.1` | 基础版：text-to-cad + multiCAD-mcp，无规范层 |
 

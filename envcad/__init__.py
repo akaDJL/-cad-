@@ -19,7 +19,7 @@
 """
 from __future__ import annotations
 
-__version__ = "1.6.0"
+__version__ = "1.6.1"
 
 # ── 惰性导出（PEP 562）────────────────────────────────────
 # 不再在包导入时急切加载 engine.dxf_base（会连带 ezdxf ≈1.6s），

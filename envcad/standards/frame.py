@@ -139,6 +139,20 @@ class FrameInfo:
     orientation: str = None  # 方向：landscape 横式 / portrait 纵式；None=默认
 
 
+def _remember_frame_entities(doc, msp, before):
+    """记录图框+标题栏创建的全部实体句柄（供 refit_frame 精确删除）。
+
+    v1.6.1 修复：refit_frame 原来只按图层「图框」删除旧图框，而标题栏文字
+    在「文字-标题」「文字」图层上，删不掉 → 每张 domain 图都有两份图名文字。
+    """
+    try:
+        handles = [e.dxf.handle for e in list(msp)[before:]]
+        prev = getattr(doc, "_envcad_frame_handles", None) or []
+        doc._envcad_frame_handles = list(prev) + handles
+    except Exception as _e:
+        print(f'[警告] 记录图框实体失败：{_e}')
+
+
 def draw_frame(doc, scale: float, info: FrameInfo, tracker=None):
     """绘制国标图框 + 标题栏，返回内框范围 (x0,y0,x1,y1)（实物坐标系）。
 
@@ -147,6 +161,7 @@ def draw_frame(doc, scale: float, info: FrameInfo, tracker=None):
     默认 A2 横式，向后兼容。
     """
     msp = doc.modelspace()
+    _before = len(msp)
     W, H, tb, s = _resolve_sheet(info.size, info.orientation)
     W, H = W * scale, H * scale
     a, c = MARGIN.get(s, (MARGIN_L, MARGIN_O))
@@ -163,6 +178,7 @@ def draw_frame(doc, scale: float, info: FrameInfo, tracker=None):
     _center_marks(msp, x0, y0, x1, y1, scale)
     # 标题栏（右下角，向左上展开）；随图幅缩放系数 tb 等比放大
     _draw_title_block(msp, x1, y0, scale, info, tracker, tb)
+    _remember_frame_entities(doc, msp, _before)
     # 注册图框边距区域（仅四周留白，不占绘图区，避免假碰撞）
     if tracker is not None:
         # 左装订边、右/上/下留白边
@@ -181,6 +197,7 @@ def draw_frame_at(doc, scale, info, bbox, tracker=None):
     返回图框外边范围 (fx0,fy0,fx1,fy1)。
     """
     msp = doc.modelspace()
+    _before = len(msp)
     s = scale
     xmin, ymin, xmax, ymax = bbox
     # 留白：装订边 a=25（左），其余边 c=10（按 A2 基准统一留白）
@@ -199,6 +216,7 @@ def draw_frame_at(doc, scale, info, bbox, tracker=None):
     _center_marks(msp, ix0, iy0, ix1, iy1, s)
     # 标题栏：固定在内容外包络右下角（fx1, fy0 处）
     _draw_title_block(msp, fx1, fy0, s, info, tracker, 1.0)
+    _remember_frame_entities(doc, msp, _before)
     if tracker is not None:
         tracker.register(fx0, fy0, fx0 + a, fy1, margin=50)
         tracker.register(fx1 - c, fy0, fx1, fy1, margin=50)
@@ -208,16 +226,17 @@ def draw_frame_at(doc, scale, info, bbox, tracker=None):
     return (fx0, fy0, fx1, fy1)
 
 
-def _content_bbox(msp, scale):
+def _content_bbox(msp, scale, skip_handles=None):
     """扫描模型空间所有实体，返回内容外包络 (xmin,ymin,xmax,ymax)。
 
-    忽略已存在的图框图层实体（避免"旧框"被当成内容）。MTEXT/INSERT 等
-    bbox 不稳定时退而取插入点；圆/弧取外接矩形。
+    忽略已存在的图框图层实体（避免"旧框"被当成内容）；v1.6.1 起同时忽略
+    图框句柄登记表里的标题栏文字（否则旧图名会把 bbox 拉到图框右下角）。
     """
     xmin = ymin = 1e18
     xmax = ymax = -1e18
+    skip = set(skip_handles or ())
     for e in list(msp):
-        if e.dxf.layer == "图框":
+        if e.dxf.layer == "图框" or e.dxf.handle in skip:
             continue
         t = e.dxftype()
         try:
@@ -272,15 +291,30 @@ def refit_frame(doc, scale, info, tracker=None, orientation=None):
     返回最终采用的 (size, orientation)。
     """
     msp = doc.modelspace()
-    bbox = _content_bbox(msp, scale)
+    bbox = _content_bbox(msp, scale,
+                         skip_handles=getattr(doc, "_envcad_frame_handles", None))
     size, o = choose_paper_for_content(bbox, scale, orientation or info.orientation or _DEFAULT_ORIENTATION)
-    # 移除旧图框（若存在）
-    old = [e for e in list(msp) if e.dxf.layer == "图框"]
+    # 移除旧图框（若存在）—— v1.6.1：同时删掉标题栏文字（句柄登记 + 图层双保险）
+    old = []
+    for h in (getattr(doc, "_envcad_frame_handles", None) or []):
+        try:
+            e = doc.entitydb.get(h)
+            if e is not None:
+                old.append(e)
+        except Exception:
+            pass
+    for e in list(msp):
+        if e.dxf.layer == "图框" and e not in old:
+            old.append(e)
     for e in old:
         try:
             msp.delete_entity(e)
         except Exception:
             pass
+    try:
+        doc._envcad_frame_handles = []
+    except Exception:
+        pass
     info.size = size
     info.orientation = o
     draw_frame_at(doc, scale, info, bbox, tracker)

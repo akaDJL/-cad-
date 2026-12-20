@@ -131,7 +131,7 @@ PARAM_REGISTRY: Dict[str, Dict[str, Dict[str, Tuple[str, str, Any]]]] = {
             "inner_d":         ("float",  "内径 mm",          30.0),
             "outer_d":         ("float",  "外径 mm",          72.0),
             "width":           ("float",  "宽度 mm",          19.0),
-            "bearing_type":    ("str",    "轴承类型",          "deep_groove"),
+            "b_type":          ("str",    "轴承类型",          "deep_groove"),
         },
         "pulley": {
             "diameter":        ("float",  "节圆直径 mm",      200.0),
@@ -309,6 +309,9 @@ _CN_PARAM_ALIASES = {
     "电流":    "rated_current", "额定电流": "rated_current",
     "极数":    "poles",         "开关极数": "poles",
     # ── 机械 ──
+    "圈数":    "n",              "弹簧圈数": "n",
+    "凸起数":  "n_lobes",        "凸轮凸起数": "n_lobes",
+    "长度":    "L",              "联轴器长度": "L",
     "模数":    "m",              "齿轮模数": "m",
     "齿数":    "z",              "齿轮齿数": "z",
     "齿宽":    "b",              "齿轮齿宽": "b",
@@ -636,9 +639,24 @@ def apply_and_redraw(intent: dict, out_dir: str, scale: float = 100.0
         print(f"  [参数化] 未找到参数定义: {domain}.{func_name}")
         return None
 
-    # 改参
+    # 改参（按注册表声明的类型强制转换，避免 "int" 参数被传成 float）
     if param in params:
         old_val = params[param]
+        _spec = (PARAM_REGISTRY.get(domain, {}).get(func_name) or {}).get(param)
+        if _spec:
+            _ptype = _spec[0]
+            try:
+                if _ptype == "int":
+                    value = int(round(float(value)))
+                elif _ptype == "float":
+                    value = float(value)
+                elif _ptype == "str":
+                    value = str(value)
+                elif _ptype == "bool":
+                    value = bool(value)
+            except (TypeError, ValueError):
+                print(f"  [参数化] 参数 {param} 类型不合法（期望 {_ptype}，收到 {value!r}）")
+                return None
         params[param] = value
         print(f"  [参数化] {domain}.{func_name} {param}: {old_val} → {value}")
     else:

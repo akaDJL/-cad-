@@ -33,6 +33,61 @@ def _bd():
         ) from e
 
 
+def _parse_solid_args(args, kwargs, dim_names, default_label):
+    """解析基本体参数，兼容两种调用风格。
+
+    新风格（v1.6，label 在前）:  add_box("底板", 200, 300, 20, pos=(100, 150, 10))
+    旧风格（v1.5.x，尺寸在前）:  add_box(200, 300, 20, pos=(100, 150, 10), label="底板")
+                                 add_box(200, 300, 20, (100, 150, 10), "底板")
+
+    返回 (label, dims:list, pos:tuple)。
+    """
+    n = len(dim_names)
+    label = None
+    dims = []
+    pos = kwargs.pop("pos", None)
+    kw_label = kwargs.pop("label", None)
+
+    if args and isinstance(args[0], str):
+        # 新风格：label 在首位
+        label = args[0]
+        dims = list(args[1:1 + n])
+        rest = list(args[1 + n:])
+    else:
+        dims = list(args[:n])
+        rest = list(args[n:])
+
+    # 位置参数里剩下的：可能是 pos（元组/列表）或 label（字符串）
+    for item in rest:
+        if isinstance(item, str):
+            if label is None:
+                label = item
+        elif isinstance(item, (tuple, list)):
+            pos = tuple(item)
+
+    # 关键字补齐尺寸
+    if len(dims) < n:
+        for name in dim_names[len(dims):]:
+            if name in kwargs:
+                dims.append(kwargs.pop(name))
+            elif name.upper() in kwargs:
+                dims.append(kwargs.pop(name.upper()))
+    if len(dims) != n:
+        raise TypeError(
+            f"需要 {n} 个尺寸参数（{', '.join(dim_names)}），收到 {len(dims)} 个：{args!r}")
+    if kwargs:
+        raise TypeError(f"不支持的参数：{list(kwargs)}")
+    if label is None:
+        label = kw_label if kw_label is not None else default_label
+    if pos is None:
+        pos = (0, 0, 0)
+    try:
+        dims = [float(d) for d in dims]
+    except (TypeError, ValueError):
+        raise TypeError(f"尺寸必须为数值：{dims!r}")
+    return label, dims, tuple(pos)
+
+
 class StepAssembly:
     """3D 装配体容器：收集零件，统一导出 STEP。
 
@@ -52,40 +107,46 @@ class StepAssembly:
         self.parts.append(shape)
         return shape
 
-    def add_box(self, label: str, l: float, w: float, h: float,
-                pos: Tuple[float, float, float] = (0, 0, 0)):
-        """按 (label, 长, 宽, 高) 添加长方体。
+    def add_box(self, *args, **kwargs):
+        """添加长方体。支持两种调用（v1.6.1 兼容旧位置参数）：
 
-        v1.6 修复：原签名为 add_box(l, w, h, pos, label)，与文档示例
-        add_box("底板", 200, 300, 20, pos=...) 不符，调用即 TypeError。
-        现统一为 label 在前，与 add_cylinder/add_cone 的文档一致。
+            add_box("底板", 200, 300, 20, pos=(100, 150, 10))   # 新：label 在前
+            add_box(200, 300, 20, pos=(100, 150, 10), label="底板")  # 旧：尺寸在前
         """
+        label, (l, w, h), pos = _parse_solid_args(
+            args, kwargs, ("l", "w", "h"), "box")
         shape = self.bd.Box(l, w, h)
         shape.label = label
         return self.add(shape, pos)
 
-    def add_cylinder(self, label: str, r: float, h: float,
-                     pos: Tuple[float, float, float] = (0, 0, 0)):
+    def add_cylinder(self, *args, **kwargs):
+        """添加圆柱（轴沿 Z）。兼容 add_cylinder("轴", r, h, pos) 与 add_cylinder(r, h, pos, label)。"""
+        label, (r, h), pos = _parse_solid_args(
+            args, kwargs, ("r", "h"), "cylinder")
         shape = self.bd.Cylinder(r, h)
         shape.label = label
         return self.add(shape, pos)
 
-    def add_sphere(self, label: str, r: float,
-                   pos: Tuple[float, float, float] = (0, 0, 0)):
+    def add_sphere(self, *args, **kwargs):
+        """添加球。兼容 add_sphere("球", r, pos) 与 add_sphere(r, pos, label)。"""
+        label, (r,), pos = _parse_solid_args(
+            args, kwargs, ("r",), "sphere")
         shape = self.bd.Sphere(r)
         shape.label = label
         return self.add(shape, pos)
 
-    def add_cone(self, r: float, h: float,
-                 pos: Tuple[float, float, float] = (0, 0, 0),
-                 label: str = "cone"):
+    def add_cone(self, *args, **kwargs):
         """圆锥：底面半径 r、高度 h。
 
         v1.6 修复：build123d 的签名是 Cone(bottom_radius, top_radius, height)，
         原代码写 Cone(r, h, r*0.5)，把「高度」当成了顶半径、把 r*0.5 当成高度
         → 输入 h=30 实际生成 5mm 高的圆锥（且底面直径错成 2h）。
         现正确传 (r, r*0.5, h)：底面半径 r、顶面半径 r/2、高度 h。
+
+        v1.6.1：兼容 add_cone(r, h, pos, label) 与 add_cone(label, r, h, pos) 两种调用。
         """
+        label, (r, h), pos = _parse_solid_args(
+            args, kwargs, ("r", "h"), "cone")
         shape = self.bd.Cone(r, r * 0.5, h)
         shape.label = label
         return self.add(shape, pos)

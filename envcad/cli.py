@@ -139,6 +139,17 @@ def _run_domain_drawing(domain, func_name, params, out_dir, scale=100.0, cad=Non
         # origin / center / 未知：统一传元组
         _pos = (_content_origin,)
 
+    # v1.6.1：参数化注册表的字段名未必等于绘图函数的形参名（例如 key 的
+    # width/height/length，shaft 的 n_steps/keyway_width）。这里按函数签名
+    # 过滤掉不被接受的 kw，避免 TypeError 让整张图出不来；若函数有 **kwargs
+    # 则原样透传。过滤后无任何参数仍可调用（全部走默认值）。
+    if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _sig.parameters.values()):
+        _accepted = set(_params) - {"msp"}
+        _dropped = [k for k in kwargs if k not in _accepted]
+        if _dropped:
+            print(f"  [参数化] {domain}.{func_name} 忽略不支持的参数: {_dropped}")
+        kwargs = {k: v for k, v in kwargs.items() if k in _accepted}
+
     try:
         draw_fn(msp, *_pos, **kwargs)
     except TypeError:
@@ -719,7 +730,10 @@ def main(argv=None):
         path = parametric_cli(args.text, args.out, args.scale)
         if path:
             print(f"完成 1 张图 -> {args.out}")
-        return 0
+            return 0
+        # v1.6.1：未能出图必须返回非零（原来无论成败都返回 0）
+        print("  [参数化] 未生成任何图纸（解析失败或重绘失败）", file=sys.stderr)
+        return 1
     elif args.command == "annotate":
         return _run_annotate(args)
     elif args.command == "verify":
@@ -1243,35 +1257,45 @@ def _demo_part(out, teeth=19, module=5.0, ver="R2018", ptype="gear"):
       2) pulley（带轮）原来直接调 draw_compression_spring 冒充，现改为
          真正的带轮画法（轮毂+轮缘+辐板）。
     """
-    import ezdxf, os
-    from ezdxf.units import MM
+    import os
+    from envcad.engine.dxf_base import new_drawing
     from envcad.standards.mechanical import (
         draw_spur_gear, draw_stepped_shaft, draw_rolling_bearing,
         draw_key, draw_pulley,
     )
-    doc = ezdxf.new(ver)
-    doc.units = MM
-    doc.header["$INSUNITS"] = 4          # 4 = 毫米
-    doc.header["$LUNITS"] = 2
-    doc.header["$LUPREC"] = 2
+    # v1.6.1：改用 new_drawing 统一初始化（HZ/ENG 文字样式 + CENTER/DASHED/
+    # PHANTOM 线型 + 图层 + 单位头），否则图元引用的 HZ 样式 / CENTER 线型
+    # 在 audit() 时被当作未定义并删除（fixes 非空）。
+    # 显示比例按零件尺寸选取：原来一律 scale=100（1:100），Φ110 齿轮的参数字
+    # 高 200 mm，整张图被文字淹没；改为按包络直径取 1:1 / 1:2 / 1:5。
+    size_hint = {
+        "gear": teeth * module + 2 * module,
+        "shaft": 40.0,
+        "bearing": 72.0,
+        "key": 40.0,
+        "pulley": 200.0,
+    }.get(ptype, 100.0)
+    scale = 1.0 if size_hint <= 120 else (2.0 if size_hint <= 260 else 5.0)
+    doc, _dim = new_drawing(scale=scale, use_fixes=True)
     msp = doc.modelspace()
     if ptype == "gear":
-        draw_spur_gear(msp, (50, 50), z=teeth, m=module)
+        draw_spur_gear(msp, (50, 50), z=teeth, m=module, scale=scale)
         tag = f"齿数={teeth} 模数={module}"
     elif ptype == "shaft":
-        draw_stepped_shaft(msp, (50, 50), diameters=[30,40,30], lengths=[40,60,40])
+        draw_stepped_shaft(msp, (50, 50), diameters=[30,40,30], lengths=[40,60,40],
+                           scale=scale)
         tag = f"阶梯轴 Φ30-40-30"
     elif ptype == "bearing":
-        draw_rolling_bearing(msp, (50, 50))
+        draw_rolling_bearing(msp, (50, 50), scale=scale)
         tag = "滚动轴承"
     elif ptype == "key":
-        draw_key(msp, (50, 50))
+        draw_key(msp, (50, 50), scale=scale)
         tag = "平键"
     elif ptype == "pulley":
-        draw_pulley(msp, (50, 50))
+        draw_pulley(msp, (50, 50), scale=scale)
         tag = "V带轮"
     else:
-        draw_spur_gear(msp, (50, 50), z=teeth, m=module)
+        draw_spur_gear(msp, (50, 50), z=teeth, m=module, scale=scale)
         tag = f"齿数={teeth}"
     os.makedirs(out, exist_ok=True)
     p = os.path.join(out, f"part_{ptype}.dxf"); doc.saveas(p)
