@@ -80,6 +80,33 @@ from envcad.components.pool import RectPoolParams   # 参数化池体
 p = RectPoolParams(length=8000, width=6000, inlet_il=-0.800)
 ```
 
+## 机械建模（v1.6.2）
+
+在仓库根目录安装可选的三维依赖后，可运行以下示例。
+
+```powershell
+python -m pip install -e ".[step]"
+envcad param "轴长15厘米" --out out
+envcad param "带轮槽角38°" --out out
+envcad param "斜齿轮螺旋角-25°" --out out
+envcad domain mechanical --function compression_spring --size A4 --out out
+envcad verify
+```
+
+- 每条自然语言指令修改一个参数，其余使用默认值。长度默认以毫米计，支持厘米和米。齿数、段数和圈数须为正整数。批量指定多个参数请用 `envcad batch` 和 JSON。
+- 机械图在模型空间使用实物毫米。未指定比例时从 1:1 开始选择可容纳零件的比例。指定 `--scale 2` 表示 1:2，图纸放不下时返回失败。批处理保留成功图纸，有任务失败则退出码非零。
+- 轴的 `n_steps` 指轴段数，单一轴径会生成等径分段。阶梯直径和段长可分别用 `diameters`、`lengths` 列表指定。键槽默认在第二段，局部俯视图表示槽宽，主视图表示槽深。
+- 两种弹簧的示例丝径改为 6 mm。簧体长度至少为圈数乘以丝径，拉钩另示。尺寸不足的弹簧和无法穿过板件、垫圈及螺母的螺栓连接会报错。
+
+```python
+from envcad.engine.step_bridge import make_spur_gear_3d, save_step
+
+gear = make_spur_gear_3d(m=4, z=20, b=25, bore=16, pressure_angle=20)
+save_step([gear], "gear.step")
+```
+
+三维直齿轮使用未变位渐开线插值和圆弧齿顶、齿根。基圆以下用径向直线过渡，未模拟刀具齿根过渡、根切、侧隙和公差。二维零件为简图，加工前需完成工艺复核。
+
 ## 一键标注（annotate）
 
 把散落的标注积木（自动尺寸链 / 管径·坡度·流向 / 标高 / 图例 / 施工说明 / 机械 GD&T）

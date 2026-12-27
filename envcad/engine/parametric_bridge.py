@@ -9,6 +9,8 @@
 from __future__ import annotations
 import importlib
 import json
+import math
+import re
 import os
 import sys
 from typing import Dict, List, Optional, Tuple, Any
@@ -117,7 +119,7 @@ PARAM_REGISTRY: Dict[str, Dict[str, Dict[str, Tuple[str, str, Any]]]] = {
         "shaft": {
             "diameter":        ("float",  "轴径 mm",          30.0),
             "length":          ("float",  "轴长 mm",          150.0),
-            "n_steps":         ("int",    "台阶数",           3),
+            "n_steps":         ("int",    "轴段数",           3),
             "keyway_width":    ("float",  "键槽宽 mm",        8.0),
             "keyway_depth":    ("float",  "键槽深 mm",        4.0),
         },
@@ -165,13 +167,13 @@ PARAM_REGISTRY: Dict[str, Dict[str, Dict[str, Tuple[str, str, Any]]]] = {
             "L":               ("float",  "长度 mm",          80.0),
         },
         "compression_spring": {
-            "d":               ("float",  "簧丝直径 mm",      20.0),
+            "d":               ("float",  "簧丝直径 mm",      6.0),
             "D":               ("float",  "中径 mm",          60.0),
             "n":               ("int",    "圈数",             6),
             "free_length":     ("float",  "自由高度 mm",      80.0),
         },
         "extension_spring": {
-            "d":               ("float",  "簧丝直径 mm",      15.0),
+            "d":               ("float",  "簧丝直径 mm",      6.0),
             "D":               ("float",  "中径 mm",          40.0),
             "n":               ("int",    "圈数",             10),
             "free_length":     ("float",  "自由长度 mm",      100.0),
@@ -316,7 +318,19 @@ _CN_PARAM_ALIASES = {
     "齿数":    "z",              "齿轮齿数": "z",
     "齿宽":    "b",              "齿轮齿宽": "b",
     "压力角":  "pressure_angle","啮合角":   "pressure_angle",
-    "齿宽":    "face_width",    "齿轮宽度": "face_width",
+    "齿轮宽度": "b",            "螺旋角": "beta",
+    "轴段数": "n_steps",         "台阶数": "n_steps",
+    "段数": "n_steps",           "槽角": "groove_angle",
+    "簧丝直径": "d",             "丝径": "d",
+    "中径": "D",                "自由高度": "free_length",
+    "自由长度": "free_length",   "弹簧长度": "free_length",
+    "小齿轮齿数": "z1",          "大齿轮齿数": "z2",
+    "蜗杆头数": "z1",            "蜗轮齿数": "z2",
+    "直径系数": "q",             "节距": "p",
+    "花键轴外径": "d",           "联轴器轴孔": "d",
+    "基圆半径": "r_base",        "凸起半径": "r_lobe",
+    "键宽": "width",             "键高": "height",
+    "键长": "length",            "轮宽": "width",
     "轴孔":    "shaft_diameter","轴孔直径": "shaft_diameter",
     "轴径":    "diameter",      "轴直径":   "diameter",
     "轴长":    "length",        "轴长度":   "length",
@@ -508,6 +522,30 @@ GENERIC_SYNONYMS: Dict[str, str] = {
 #  意图解析
 # ══════════════════════════════════════════════════════════
 
+def _mechanical_value(text, param, kind):
+    """单条指令只改一个数。长度统一到 mm，角度和计数不接受长度单位。"""
+    numbers = list(re.finditer(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", text))
+    if len(numbers) != 1:
+        return None
+    match = numbers[0]
+    value = float(match.group())
+    suffix = text[match.end():].strip()
+    units = {"mm": 1, "毫米": 1, "cm": 10, "厘米": 10, "m": 1000, "米": 1000}
+    unit = next((u for u in units if suffix.startswith(u)), "")
+    if not math.isfinite(value) or (not unit and re.match(r"[a-z]", suffix)):
+        return None
+    if kind == "int":
+        if unit or suffix.startswith(("°", "度")) or value <= 0 or not value.is_integer():
+            return None
+        return int(value)
+    if param in ("beta", "groove_angle"):
+        return None if unit else value
+    if kind != "float" or value <= 0 or suffix.startswith(("°", "度")) or (param == "q" and unit):
+        return None
+    value *= units.get(unit, 1)
+    return value if math.isfinite(value) else None
+
+
 def resolve_intent(text: str) -> Optional[dict]:
     """解析自然语言参数修改意图。
 
@@ -554,8 +592,14 @@ def resolve_intent(text: str) -> Optional[dict]:
         return None  # 无法识别参数
     result["param"] = param
 
+    if result["domain"] == "mechanical":
+        value = _mechanical_value(text_lower, param, func_params[param][0])
+        if value is None:
+            return None
+        result["value"] = value
+        return result
+
     # Step 3: 提取数值（支持 5m / 3.6 / 800）
-    import re
     # 匹配 "数字 + 可选单位(m/mm/cm/m3/L)"
     val_match = re.search(r'(\d+\.?\d*)\s*[mM厘毫微]?(?:m|米)?', text_lower)
     if not val_match:
@@ -564,19 +608,8 @@ def resolve_intent(text: str) -> Optional[dict]:
 
     if val_match:
         raw_val = float(val_match.group(1))
-        # v1.6 修复：单位换算必须按 domain 区分。
-        # 建筑/结构/暖通等以「米」为参数单位，机械一律以「毫米」为参数单位。
-        # 原实现只按参数名（length/width/height…）判断，导致机械的
-        # "轴长150mm" 被当作建筑参数，150 > 100 → 换算成 0.15（应为 150）。
-        is_mech = result.get("domain") == "mechanical"
         has_mm = re.search(r'[mM]{2}|毫米', text_lower) is not None
-        if is_mech:
-            # 机械：一律毫米。若文本是 "1.5m"/"1.5米" 才换算成 mm。
-            if re.search(r'\d\s*(?:m|米)(?!m)', text_lower) and not has_mm:
-                result["value"] = raw_val * 1000.0
-            else:
-                result["value"] = raw_val
-        elif has_mm and result["param"] in ("bore", "stroke", "diameter"):
+        if has_mm and result["param"] in ("bore", "stroke", "diameter"):
             result["value"] = raw_val  # 保持 mm
         # 建筑类：参数描述含 m，且数值 > 100 → 可能是 mm 转 m
         elif result["param"] in ("depth", "length", "width", "height", "span",
@@ -618,7 +651,7 @@ def list_params(domain: str, func_alias: str) -> List[dict]:
     ]
 
 
-def apply_and_redraw(intent: dict, out_dir: str, scale: float = 100.0
+def apply_and_redraw(intent: dict, out_dir: str, scale: Optional[float] = None
                       ) -> Optional[str]:
     """根据解析结果改参并重出图。
 
@@ -647,6 +680,8 @@ def apply_and_redraw(intent: dict, out_dir: str, scale: float = 100.0
             _ptype = _spec[0]
             try:
                 if _ptype == "int":
+                    if domain == "mechanical" and not float(value).is_integer():
+                        raise ValueError("计数必须是整数")
                     value = int(round(float(value)))
                 elif _ptype == "float":
                     value = float(value)
@@ -687,12 +722,14 @@ def apply_and_redraw(intent: dict, out_dir: str, scale: float = 100.0
                 real_func = dom_info.get("functions", {}).get(func_name)
                 if real_func:
                     draw_fn = getattr(mod, real_func)
+                    if scale is None:
+                        scale = 1.0 if domain == "mechanical" else 100.0
                     doc, _, tracker = new_drawing(scale, return_tracker=True)
                     msp = doc.modelspace()
                     os.makedirs(out_dir, exist_ok=True)
                     filename = f"{domain}_{func_name}_parametric.dxf"
                     path = os.path.join(out_dir, filename)
-                    draw_fn(msp, (5000, 5000), **params)
+                    draw_fn(msp, (5000, 5000), scale=scale, **params)
                     save_dxf(doc, path)
                     print(f"  [参数化] 重新生成: {path}")
                     return path
@@ -707,7 +744,7 @@ def apply_and_redraw(intent: dict, out_dir: str, scale: float = 100.0
 #  CLI 入口（envcad parametric <自然语言>）
 # ══════════════════════════════════════════════════════════
 
-def parametric_cli(text: str, out_dir: str = None, scale: float = 100.0):
+def parametric_cli(text: str, out_dir: str = None, scale: Optional[float] = None):
     """从 CLI 调用参数化桥接。"""
     if out_dir is None:
         out_dir = os.path.join(os.path.expanduser("~"), "Desktop", "envcad-output")

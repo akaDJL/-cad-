@@ -3,8 +3,9 @@
 齿轮、轴系、轴承、连接件、弹簧、工艺结构——核心机械零件简图。
 纯 ezdxf，零新依赖。所有参数由 Agent 搜索后传入。
 
-## 6 大类 15 函数：
+## 6 大类 19 函数：
   传动件: spur_gear / helical_gear / bevel_gear_pair / worm_gear_pair
+          cam_disk / chain_sprocket / coupling / pulley
   轴系:   stepped_shaft / spline_shaft
   轴承:   rolling_bearing
   连接件: key / thread / bolt_connection
@@ -19,6 +20,17 @@ from typing import List, Optional, Tuple
 from ezdxf.enums import TextEntityAlignment
 
 from ..utils import _r, _tri
+
+
+def _positive(**dimensions):
+    for name, value in dimensions.items():
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{name} 必须是有限正数")
+
+
+def _count(value, name, minimum=1):
+    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+        raise ValueError(f"{name} 必须是 ≥ {minimum} 的整数")
 
 
 def _add_params_text(msp, items, ox, oy, s):
@@ -58,12 +70,16 @@ def draw_spur_gear(msp, origin, m=5.0, z=20, b=25.0,
     s = scale                      # 仅用于字高与间距
     before = len(msp)
     ox, oy = _r(*origin)
+    _count(z, "齿数", 3)
+    _positive(m=m, b=b)
     d = m * z
     da = d + 2 * m
     df = d - 2.5 * m
     if params:
         da = params.get("da", da); df = params.get("df", df); d = params.get("d", d)
 
+    if not 0 < df < d < da:
+        raise ValueError("应满足 0 < 齿根圆直径 < 分度圆直径 < 齿顶圆直径")
     r, ra, rf = d / 2, da / 2, df / 2      # 实物半径（mm）
     cx, cy = ox + ra + 5 * s, oy
 
@@ -95,7 +111,7 @@ def draw_spur_gear(msp, origin, m=5.0, z=20, b=25.0,
         t.set_placement((cx, cy - ra - 4 * s),
                         align=TextEntityAlignment.MIDDLE_CENTER)
     _add_params_text(msp, params or {"m": str(m), "z": str(z), "b": str(b)},
-                     ox, oy + 7 * s, s)
+                     cx - ra, cy + ra + 13 * s, s)
     _track_new_entities(tracker, msp, before)
     return (cx + ra + b + 4 * s, cy - ra - 10 * s)
 
@@ -112,9 +128,13 @@ def draw_helical_gear(msp, origin, m=5.0, z=20, b=25.0, beta=15.0,
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
+    _count(z, "齿数", 3)
+    _positive(m=m, b=b)
     d = m * z; da = d + 2 * m
     if params:
         da = params.get("da", da); d = params.get("d", d)
+    if not 0 < d < da or not -90 < beta < 90:
+        raise ValueError("斜齿轮直径或螺旋角无效")
     r, ra = d / 2, da / 2          # 实物半径（mm）
     cx, cy = ox + ra + 5 * s, oy
 
@@ -123,11 +143,12 @@ def draw_helical_gear(msp, origin, m=5.0, z=20, b=25.0, beta=15.0,
     msp.add_circle((cx, cy), ra, dxfattribs={"layer": layer})
     msp.add_circle((cx, cy), r, dxfattribs={"layer": "中心线", "linetype": "CENTER"})
     # 三条螺旋斜线：倾角随 beta 变化，长度随齿宽 b 占直径的比例变化
-    hl = ra * max(0.2, min(0.9, float(b) / max(d, 1e-6)))
-    offset_x = math.tan(math.radians(beta)) * hl * 0.5
+    angle = math.radians(beta)
+    half_length = min(b / (2 * math.cos(angle)), ra - 0.4 * r)
+    dx, dy = half_length * math.sin(angle), half_length * math.cos(angle)
     for sign in [-1, 0, 1]:
         x0 = cx + sign * r * 0.4
-        msp.add_line((x0, cy - hl), (x0 + offset_x, cy + hl),
+        msp.add_line((x0 - dx, cy - dy), (x0 + dx, cy + dy),
                      dxfattribs={"layer": "细实线"})
 
     if label:
@@ -136,7 +157,7 @@ def draw_helical_gear(msp, origin, m=5.0, z=20, b=25.0, beta=15.0,
         t.set_placement((cx, cy - ra - 4 * s),
                         align=TextEntityAlignment.MIDDLE_CENTER)
     _add_params_text(msp, {"m": m, "z": z, "b": b, "beta": beta},
-                     ox, oy + 7 * s, s)
+                     cx - ra, cy + ra + 13 * s, s)
     _track_new_entities(tracker, msp, before)
     return (cx + ra + 5 * s, cy - ra - 8 * s)
 
@@ -153,6 +174,9 @@ def draw_bevel_gear_pair(msp, origin, m=5.0, z1=20, z2=30,
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
+    _count(z1, "小齿轮齿数", 3)
+    _count(z2, "大齿轮齿数", 3)
+    _positive(m=m)
     r1 = m * z1 / 2; r2 = m * z2 / 2          # 实物半径（mm）
     # 锥顶（两轴交点）
     cx, cy = ox + r1, oy + r1
@@ -194,9 +218,12 @@ def draw_worm_gear_pair(msp, origin, m=4.0, z1=2, z2=30, q=10.0,
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
+    _count(z1, "蜗杆头数")
+    _count(z2, "蜗轮齿数", 3)
+    _positive(m=m, q=q)
     dw = m * q; dg = m * z2; rw, rg = dw / 2, dg / 2
     cx_w, cy_w = ox + rg + rw + 5 * s, oy
-    n_threads = max(1, int(z1))
+    n_threads = z1
 
     # 蜗杆（横置，轴向沿 x）
     msp.add_lwpolyline([
@@ -235,11 +262,13 @@ def draw_worm_gear_pair(msp, origin, m=4.0, z1=2, z2=30, q=10.0,
 def draw_stepped_shaft(msp, origin, diameters=None, lengths=None,
                        length=None, diameter=None,
                        scale=100.0, label="", params=None,
-                       layer="粗实线", tracker=None):
+                       layer="粗实线", tracker=None, n_steps=None,
+                       keyway_width=None, keyway_depth=None):
     """阶梯轴（多段圆柱 + 倒角/退刀槽 + 中心孔 + 键槽）。
     diameters=[40,55,40,30](mm), lengths=[60,35,45,25](mm)。
     length: 仅给总长时按比例缩放各段（参数化入口 "轴长150mm"）。
-    diameter: 仅给轴径时各段统一取该值。
+    diameter: 仅给轴径时各段统一取该值。n_steps 指分段数，未指定段长时均分总长。
+    键槽默认在第二段，单段轴仅在指定键槽时绘制。槽宽见局部俯视图。
 
     v1.6.1 修复：
       0) 二维与三维共用参数校验：段数不一致/空/非正数直接 ValueError（原静默
@@ -250,6 +279,16 @@ def draw_stepped_shaft(msp, origin, diameters=None, lengths=None,
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
+    if n_steps is not None:
+        _count(n_steps, "轴段数")
+        if any(v is not None and len(v) != n_steps for v in (diameters, lengths)):
+            raise ValueError("轴段数与给定的直径或长度列表不符")
+        if lengths is None:
+            lengths = [150.0 / n_steps] * n_steps
+        if diameters is None and diameter is None:
+            diameter = 30.0
+    if diameter is not None and diameters is not None:
+        raise ValueError("请只指定 diameter 或 diameters 之一")
     if diameters is None: diameters = [40, 55, 40, 30]
     if lengths is None: lengths = [60, 35, 45, 25]
     diameters = [float(x) for x in diameters]
@@ -258,6 +297,7 @@ def draw_stepped_shaft(msp, origin, diameters=None, lengths=None,
     if diameter is not None:
         diameters = [float(diameter)] * len(lengths)
     if length is not None:
+        _positive(length=length)
         tot = sum(lengths)
         if tot <= 0:
             raise ValueError("阶梯轴 lengths 之和必须为正")
@@ -267,8 +307,21 @@ def draw_stepped_shaft(msp, origin, diameters=None, lengths=None,
     if len(diameters) != len(lengths):
         raise ValueError(
             f"阶梯轴直径段数({len(diameters)})与长度段数({len(lengths)})不一致")
-    if any(d <= 0 for d in diameters) or any(l <= 0 for l in lengths):
-        raise ValueError("阶梯轴直径/长度必须为正数")
+    for dia, segment in zip(diameters, lengths):
+        _positive(diameter=dia, length=segment)
+    has_slot = len(diameters) >= 2 or keyway_width is not None or keyway_depth is not None
+    if has_slot:
+        index = min(1, len(diameters) - 1)
+        hw2 = diameters[index] / 2
+        kw = lengths[index] * 0.3  # 轴向槽长的一半
+        kh = hw2 * 0.15 if keyway_depth is None else keyway_depth
+        _positive(keyway_depth=kh)
+        if kh >= hw2:
+            raise ValueError("键槽深度必须小于该段轴半径")
+        if keyway_width is not None:
+            _positive(keyway_width=keyway_width)
+            if keyway_width / 2 > math.sqrt(kh * (2 * hw2 - kh)):
+                raise ValueError("键槽宽度超过槽底处的轴截面弦长")
 
     x = ox; y_mid = oy; half_w_max = max(diameters) / 2
     pts_upper = [(x, y_mid)]
@@ -284,17 +337,29 @@ def draw_stepped_shaft(msp, origin, diameters=None, lengths=None,
     total_len = x - ox
     # 中心线：从轴左端外 3s 到右端外 3s，中点严格在 y_mid
     _center_line(msp, ox + total_len / 2, y_mid, total_len + 6 * s, "h", s)
-    # 键槽：定位在第二段轴上（单段轴无键槽），纵向以轴心 y_mid 为基准
-    # v1.6.1：槽口贴轴表面（y_mid + hw2），槽底内凹 kh，不再越出轴段半径
-    if len(diameters) >= 2:
-        x_kc = ox + lengths[0] + lengths[1] * 0.5
-        hw2 = diameters[1] / 2; kw = lengths[1] * 0.3; kh = hw2 * 0.15
+    if n_steps is not None:
+        boundary = ox
+        for i in range(1, n_steps):
+            boundary += lengths[i - 1]
+            if diameters[i - 1] == diameters[i]:
+                msp.add_line((boundary, oy - diameters[i] / 2),
+                             (boundary, oy + diameters[i] / 2),
+                             dxfattribs={"layer": "细实线", "linetype": "CENTER"})
+    if has_slot:
+        x_kc = ox + sum(lengths[:index]) + lengths[index] * 0.5
         msp.add_lwpolyline([
             (x_kc - kw, y_mid + hw2 - kh), (x_kc + kw, y_mid + hw2 - kh),
             (x_kc + kw, y_mid + hw2), (x_kc - kw, y_mid + hw2),
         ], close=True, dxfattribs={"layer": "细实线"})
+        if keyway_width is not None:
+            y = oy + half_w_max + 5 * s
+            msp.add_lwpolyline([(x_kc - kw, y), (x_kc + kw, y),
+                                (x_kc + kw, y + keyway_width), (x_kc - kw, y + keyway_width)],
+                               close=True, dxfattribs={"layer": layer})
+            _add_params_text(msp, {"键槽宽": keyway_width, "键槽深": kh},
+                             x_kc + kw + 3 * s, y + keyway_width, s)
     # 中心孔符号
-    ch_r = 1.5 * s
+    ch_r = min(1.5 * s, diameters[0] / 4)
     msp.add_lwpolyline([(ox, oy - ch_r), (ox - ch_r * 1.5, oy), (ox, oy + ch_r)],
                        close=False, dxfattribs={"layer": "细实线"})
 
@@ -314,6 +379,8 @@ def draw_spline_shaft(msp, origin, d=40.0, z=6, L=80.0,
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
+    _positive(d=d, L=L)
+    _count(z, "花键齿数", 3)
     R = d / 2; r_inner = R * 0.85; length = L
 
     msp.add_lwpolyline([
@@ -373,7 +440,8 @@ def draw_rolling_bearing(msp, origin, b_type="deep_groove",
     if outer_d is not None: D = float(outer_d)
     if width is not None: B = float(width)
     R_out = D / 2; R_in = d / 2; w = B
-    if R_out <= R_in or w <= 0:
+    _positive(d=d, D=D, B=B)
+    if R_out <= R_in:
         raise ValueError(f"滚动轴承尺寸无效：内径 {d} 外径 {D} 宽 {B}")
     cx, cy = ox + R_out + 5 * s, oy
     # 外圈
@@ -419,7 +487,7 @@ def draw_rolling_bearing(msp, origin, b_type="deep_groove",
         t.set_placement((cx, cy - R_out - 5 * s),
                         align=TextEntityAlignment.MIDDLE_CENTER)
     _add_params_text(msp, {"d": d, "D": D, "B": B, "type": b_type},
-                     ox, oy + 7 * s, s)
+                     cx + w / 2 + 6 * s, oy + 7 * s, s)
     _track_new_entities(tracker, msp, before)
     return (cx + w / 2 + 3 * s, cy - R_out - 10 * s)
 
@@ -432,7 +500,7 @@ def draw_key(msp, origin, k_type="A", b=10.0, h=8.0, L=40.0,
              width=None, height=None, length=None, key_type=None,
              scale=100.0, label="", params=None,
              layer="粗实线", tracker=None):
-    """键（平键/半圆键）简图。k_type: A(圆头)/B(方头)/woodruff(半圆)。
+    """键（平键/半圆键）简图。k_type: A(圆头)/B(方头)/C(单圆头)/woodruff(半圆)。
 
     v1.6 修复：
       1) 几何 1:1 毫米；
@@ -448,6 +516,7 @@ def draw_key(msp, origin, k_type="A", b=10.0, h=8.0, L=40.0,
     if height is not None: h = float(height)
     if length is not None: L = float(length)
     if key_type is not None: k_type = key_type
+    _positive(b=b, h=h, L=L)
     bw, bh, bl = b, h, L
 
     if k_type == "woodruff":
@@ -456,31 +525,41 @@ def draw_key(msp, origin, k_type="A", b=10.0, h=8.0, L=40.0,
                            close=True, dxfattribs={"layer": layer})
         msp.add_arc((ox + bl / 2, oy), bw * 0.8, 180, 0,
                     dxfattribs={"layer": "细实线"})
-    elif k_type == "B":
-        # 方头：矩形，长度严格 = L
-        msp.add_lwpolyline([(ox, oy), (ox + bl, oy),
-                            (ox + bl, oy + bh), (ox, oy + bh)],
+    elif k_type in ("A", "B", "C"):
+        # 俯视图可测长度 L、宽度 b，侧视图可测高度 h。
+        if k_type == "B":
+            msp.add_lwpolyline([(ox, oy), (ox + bl, oy),
+                                (ox + bl, oy + bw), (ox, oy + bw)],
+                               close=True, dxfattribs={"layer": layer})
+        else:
+            rr = bw / 2
+            left = ox + rr if k_type == "A" else ox
+            right = ox + bl - rr
+            if right <= left:
+                raise ValueError("键长不足以容纳圆头")
+            for y in (oy, oy + bw):
+                msp.add_line((left, y), (right, y), dxfattribs={"layer": layer})
+            if k_type == "A":
+                msp.add_arc((left, oy + rr), rr, 90, 270, dxfattribs={"layer": layer})
+            else:
+                msp.add_line((left, oy), (left, oy + bw), dxfattribs={"layer": layer})
+            msp.add_arc((right, oy + rr), rr, 270, 90, dxfattribs={"layer": layer})
+        top = oy - 5 * s
+        msp.add_lwpolyline([(ox, top), (ox + bl, top),
+                            (ox + bl, top - bh), (ox, top - bh)],
                            close=True, dxfattribs={"layer": layer})
     else:
-        # A 型圆头：两端半圆，总长 = L，半圆半径 = h/2
-        rr = bh / 2
-        msp.add_lwpolyline([(ox + rr, oy), (ox + bl - rr, oy),
-                            (ox + bl - rr, oy + bh), (ox + rr, oy + bh)],
-                           close=False, dxfattribs={"layer": layer})
-        msp.add_arc((ox + rr, oy + rr), rr, 90, 270,
-                    dxfattribs={"layer": layer})
-        msp.add_arc((ox + bl - rr, oy + rr), rr, 270, 90,
-                    dxfattribs={"layer": layer})
+        raise ValueError("键型须为 A、B、C 或 woodruff")
 
     if label:
         t = msp.add_text(label, dxfattribs={
             "layer": "文字-标题", "height": 2.5 * s, "style": "HZ"})
-        t.set_placement((ox + bl / 2, oy - bh - 3 * s),
+        t.set_placement((ox + bl / 2, oy - bh - 9 * s),
                         align=TextEntityAlignment.MIDDLE_CENTER)
     _add_params_text(msp, {"type": k_type, "b": b, "h": h, "L": L},
-                     ox, oy + bh + 7 * s, s)
+                     ox, oy + max(bw, bh) + 13 * s, s)
     _track_new_entities(tracker, msp, before)
-    return (ox + bl + 3 * s, oy - bh - 5 * s)
+    return (ox + bl + 3 * s, oy - bh - 12 * s)
 
 
 def draw_thread(msp, origin, t_type="external", d=20.0, L=40.0,
@@ -493,6 +572,9 @@ def draw_thread(msp, origin, t_type="external", d=20.0, L=40.0,
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
+    _positive(d=d, L=L, pitch=pitch)
+    if d <= 1.0825 * pitch:
+        raise ValueError("螺纹小径必须为正")
     r = d / 2; r_inner = (d - 1.0825 * pitch) / 2; length = L
 
     if t_type == "external":
@@ -533,12 +615,13 @@ def draw_bolt_connection(msp, origin, d=12.0, L=50.0, t1=15.0, t2=15.0,
     v1.6 修复：原实现把垫圈放在螺杆顶端、螺母又叠在垫圈上，导致
     「螺杆未进入螺母、垫圈悬空」。改为自下而上真实堆叠：
       螺栓头 → 板1 → 板2 → 垫圈（贴板面）→ 螺母（贴垫圈）
-      螺杆从螺栓头底面贯穿到螺母上端面，确保与螺母实体接触。
+      螺杆从头下支承面量起，长度不足以穿过螺母时报错。
     几何 1:1 毫米。
     """
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
+    _positive(d=d, L=L, t1=t1, t2=t2)
     r = d / 2; r_head = r * 1.6; h_head = d * 0.7
     h_nut = d * 0.8; r_nut = r_head
     t1s, t2s = t1, t2
@@ -556,16 +639,13 @@ def draw_bolt_connection(msp, origin, d=12.0, L=50.0, t1=15.0, t2=15.0,
     need = t1s + t2s + hs + h_nut
     avail = L
     if avail + 1e-6 < need:
-        print(f"[warn] 螺栓长度不足：公称长度 {avail:.1f}mm < 所需 {need:.1f}mm"
-              f"（板厚 {t1s}+{t2s}、垫圈 {hs:.1f}、螺母 {h_nut:.1f}）")
+        raise ValueError(f"螺栓长度不足：公称长度 {avail:g} mm < 所需 {need:g} mm"
+                         f"（板厚 {t1s}+{t2s}、垫圈 {hs:g}、螺母 {h_nut:g}）")
 
     # 杆端：公称长度 L 从螺栓头支承面（头下）量起
     # v1.6.1 修复：原实现把杆端固定在螺母顶面，L 只参与告警 →
     # 输入 20/50/80 画出来都是 41.4。现在杆端 = y_head_top + L。
     y_rod_top = y_head_top + L
-    # 螺母/垫圈位置由被连接件厚度决定（物理上贴在板面上）
-    y_w_top = y_p2_top + hs           # 垫圈顶面 = 螺母底面
-    y_n_top = y_w_top + h_nut         # 螺母顶面
 
     # 1. 被连接件 板1
     msp.add_lwpolyline([
@@ -612,43 +692,29 @@ def draw_bolt_connection(msp, origin, d=12.0, L=50.0, t1=15.0, t2=15.0,
 # 弹簧 — GB/T 4459.4
 # ═══════════════════════════════════════════════
 
-def draw_compression_spring(msp, origin, d=20.0, D=60.0, n=6,
+def _coil_centers(ox, d, D, n, h):
+    _positive(d=d, D=D, free_length=h)
+    _count(n, "弹簧圈数")
+    if D <= d:
+        raise ValueError("弹簧中径须大于丝径")
+    if n * d > h and not math.isclose(n * d, h, rel_tol=1e-12):
+        raise ValueError(f"{n} 圈 × 丝径 {d:g} mm 超过可用长度 {h:g} mm")
+    if n == 1:
+        return [ox + h / 2]
+    pitch = (h - d) / (n - 1)
+    return [ox + d / 2 + i * pitch for i in range(n)]
+
+
+def draw_compression_spring(msp, origin, d=6.0, D=60.0, n=6,
                             free_length=80.0, scale=100.0,
                             label="", params=None,
                             layer="粗实线", tracker=None):
-    """压缩弹簧（特征画法）。d=簧丝直径 D=中径 n=圈数 free_length=自由高度(mm)。
-
-    v1.6 修复：几何 1:1 毫米；圈数按 n 均布簧丝截面；中心线覆盖全长。
-    v1.6.1 修复：
-      1) 簧丝重叠：原间距 = (free_length-2*half_d)/(n-1) = 12mm，丝径 20mm
-         → 相邻圆重叠 8mm。改为「圈距 = 自由高度/n，丝径 ≤ 0.8*圈距」：
-         给定 n 与 free_length 排不下时按 0.8*圈距 缩小绘制丝径并给出告警，
-         保证相邻圆不交且仍严格反映圈数 n；
-      2) 参数别名：参数化入口传 free_length / n 已对齐。
-    """
+    """压缩弹簧示意。按输入丝径和圈数绘制，空间不足时报错。"""
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
-    half_D = D / 2; h = free_length
-    n_eff = max(1, int(n))
-    if n_eff < 1:
-        raise ValueError("弹簧圈数 n 必须 >= 1")
-    pitch = h / n_eff                       # 圈距
-    d_draw = min(d, pitch * 0.8)            # 丝径不得超过 0.8 圈距（保证不重叠）
-    if d_draw < d - 1e-9:
-        print(f"[warn] 压缩弹簧圈数/自由高度过密：圈距 {pitch:.1f}mm，"
-              f"丝径 {d:.1f}mm 按 {d_draw:.1f}mm 绘制以免重叠")
-    half_d = d_draw / 2
-    x_start, x_end = ox + half_d, ox + h - half_d
-    span = x_end - x_start
-    xs = [x_start + span * i / max(1, n_eff - 1) if n_eff > 1 else ox + h / 2
-          for i in range(n_eff)]
-    if n_eff > 1:
-        min_gap = min(b - a for a, b in zip(xs, xs[1:]))
-        if d_draw > min_gap - 1e-9:
-            d_draw = min_gap * 0.8
-            half_d = d_draw / 2
-            xs = [x_start + span * i / max(1, n_eff - 1) for i in range(n_eff)]
+    half_D, half_d, h = D / 2, d / 2, free_length
+    xs = _coil_centers(ox, d, D, n, h)
 
     # 外轮廓（左半示意、右半剖视）
     msp.add_lwpolyline([(ox, oy - half_D), (ox + h * 0.5, oy - half_D),
@@ -663,10 +729,11 @@ def draw_compression_spring(msp, origin, d=20.0, D=60.0, n=6,
             msp.add_circle((x_pos, oy + sign * half_D), half_d,
                            dxfattribs={"layer": layer})
     # 上下列连接线（表示簧丝连续）
-    for sign in [-1, 1]:
-        msp.add_line((x_start, oy + sign * half_D),
-                     (x_end, oy + sign * half_D),
-                     dxfattribs={"layer": layer})
+    if n > 1:
+        for sign in (-1, 1):
+            msp.add_line((xs[0], oy + sign * half_D),
+                         (xs[-1], oy + sign * half_D),
+                         dxfattribs={"layer": layer})
     _center_line(msp, ox + h / 2, oy, h + 6 * s, "h", s)
 
     if label:
@@ -674,42 +741,27 @@ def draw_compression_spring(msp, origin, d=20.0, D=60.0, n=6,
             "layer": "文字-标题", "height": 3 * s, "style": "HZ"})
         t.set_placement((ox + h / 2, oy - half_D - 5 * s),
                         align=TextEntityAlignment.MIDDLE_CENTER)
-    _add_params_text(msp, {"d": d, "D": D, "n": n_eff, "L": h},
-                     ox, oy + half_D + 7 * s, s)
+    _add_params_text(msp, {"d": d, "D": D, "n": n, "L": h},
+                     ox + h / 2, oy + half_D + half_d + 12 * s, s)
     _track_new_entities(tracker, msp, before)
     return (ox + h + 5 * s, oy - half_D - 10 * s)
 
 
-def draw_extension_spring(msp, origin, d=15.0, D=40.0, n=10,
+def draw_extension_spring(msp, origin, d=6.0, D=40.0, n=10,
                           free_length=100.0, scale=100.0,
                           label="", params=None,
                           layer="粗实线", tracker=None):
-    """拉伸弹簧（特征画法：密圈+两端拉钩）。
-
-    v1.6.1 修复：
-      1) 簧丝重叠：原间距 = h/(n_show+1) = 9.09mm < 丝径 15mm。改为
-         圈距 = 自由长度/n，丝径 ≤ 0.8*圈距（过密时缩小绘制并告警）；
-      2) 圈数 n 不再被 min(n,10) 截断（参数 10→16 应有可见变化）。
-    """
+    """拉伸弹簧示意。free_length 是簧体长度，拉钩另示。"""
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
-    half_D = D / 2; h = free_length
+    half_D, half_d, h = D / 2, d / 2, free_length
+    xs = _coil_centers(ox, d, D, n, h)
     hook_h = half_D * 0.7
-    n_show = max(1, int(n))
-    pitch = h / (n_show + 1)
-    d_draw = min(d, pitch * 0.8)
-    if d_draw < d - 1e-9:
-        print(f"[warn] 拉伸弹簧圈数/自由长度过密：间距 {pitch:.1f}mm，"
-              f"丝径 {d:.1f}mm 按 {d_draw:.1f}mm 绘制以免重叠")
-    half_d = d_draw / 2
-
     msp.add_lwpolyline([(ox, oy - half_D), (ox + h, oy - half_D),
                         (ox + h, oy + half_D), (ox, oy + half_D)],
                        close=True, dxfattribs={"layer": "细实线"})
-    spacing = pitch
-    for i in range(1, n_show + 1):
-        x_pos = ox + i * spacing
+    for x_pos in xs:
         for sign in [-1, 1]:
             msp.add_circle((x_pos, oy + sign * half_D), half_d,
                            dxfattribs={"layer": layer})
@@ -727,8 +779,8 @@ def draw_extension_spring(msp, origin, d=15.0, D=40.0, n=10,
             "layer": "文字-标题", "height": 3 * s, "style": "HZ"})
         t.set_placement((ox + h / 2, oy - half_D - 8 * s),
                         align=TextEntityAlignment.MIDDLE_CENTER)
-    _add_params_text(msp, {"d": d, "D": D, "n": n_show, "L": h},
-                     ox, oy + half_D + 7 * s, s)
+    _add_params_text(msp, {"d": d, "D": D, "n": n, "L": h},
+                     ox + h / 2, oy + half_D + half_d + 12 * s, s)
     _track_new_entities(tracker, msp, before)
     return (ox + h + 5 * s, oy - half_D - 12 * s)
 
@@ -744,6 +796,7 @@ def draw_circlip(msp, origin, d=30.0, c_type="external",
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
+    _positive(d=d)
     R = d / 2; r_inner = R * 0.85
     cx, cy = ox + R + 2 * s, oy
 
@@ -780,6 +833,9 @@ def draw_oil_seal(msp, origin, d=40.0, D=62.0, B=8.0,
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
+    _positive(d=d, D=D, B=B)
+    if D <= d:
+        raise ValueError("油封外径必须大于内径")
     R_out = D / 2; R_in = d / 2; w = B
     cx, cy = ox + R_out + 3 * s, oy
 
@@ -818,6 +874,9 @@ def draw_center_hole(msp, origin, h_type="A", d=4.0, D_ref=10.0,
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
+    _positive(d=d, D_ref=D_ref)
+    if D_ref <= d:
+        raise ValueError("中心孔参考直径必须大于孔径")
     half_D = D_ref / 2; half_d = d / 2; depth = D_ref * 1.2
 
     msp.add_lwpolyline([
@@ -877,12 +936,15 @@ def draw_cam_disk(msp, origin, r_base=30.0, r_lobe=45.0, n_lobes=1,
     """
     s=scale;ox,oy=_r(*origin)
     before = len(msp)
+    _count(n_lobes, "凸起数")
+    _positive(r_base=r_base, r_lobe=r_lobe)
+    if r_lobe <= r_base:
+        raise ValueError("凸起半径须大于基圆半径")
     rb,rh=r_base,r_lobe
     cx,cy=ox+rh+5*s,oy
     _center_line(msp,cx,cy,rh*2+5*s,"h",s)
     _center_line(msp,cx,cy,rh*2+5*s,"v",s)
     msp.add_circle((cx,cy),rb,dxfattribs={"layer":"中心线","linetype":"CENTER"})
-    n_lobes = max(1, int(n_lobes))
     n = max(48, 24 * n_lobes)          # 采样点随凸起数增加，保证每凸起足够点
     pts=[]
     seg = 2 * math.pi / n_lobes        # 每个凸起占的角度
@@ -906,6 +968,8 @@ def draw_chain_sprocket(msp, origin, z=16, p=12.7, scale=100.0,
     """链轮简化画法（分度圆+齿顶圆+齿根圆）。p=节距mm。v1.6：几何 1:1 毫米。"""
     s=scale;ox,oy=_r(*origin)
     before = len(msp)
+    _count(z, "链轮齿数", 4)
+    _positive(p=p)
     d=p/math.sin(math.pi/z);da=d+0.8*p;df=d-1.2*p
     cx,cy=ox+da/2+5*s,oy
     _center_line(msp,cx,cy,da+5*s,"h",s)
@@ -929,6 +993,7 @@ def draw_coupling(msp, origin, d=40.0, L=100.0, c_type="rigid",
     """联轴器简化画法（法兰式/弹性销式）。c_type: rigid/flexible。v1.6：几何 1:1 毫米。"""
     s=scale;ox,oy=_r(*origin)
     before = len(msp)
+    _positive(d=d, L=L)
     ds,ls=d,L
     r,hl=ds/2,ls/2
     cx,cy=ox+hl+5*s,oy
@@ -972,7 +1037,13 @@ def draw_pulley(msp, origin, d=100.0, D=200.0, b=20.0, n_grooves=1,
     if diameter is not None: D = float(diameter)
     if width is not None: b = float(width)
     if shaft_diameter is not None: d = float(shaft_diameter)
-    R_out = D / 2; R_hub = max(d * 0.9, R_out * 0.3); R_bore = d / 2
+    _positive(d=d, D=D, b=b)
+    _count(n_grooves, "槽数")
+    angle = 38.0 if groove_angle is None else groove_angle
+    if not 0 < angle < 180 or d >= D:
+        raise ValueError("槽角须在 (0, 180) 度之间，轴孔须小于带轮外径")
+    R_out, R_bore = D / 2, d / 2
+    R_hub = min(max(d * 0.9, R_out * 0.3), (R_out + R_bore) / 2)
     w = b
     cx, cy = ox + R_out + 5 * s, oy
 
@@ -1000,10 +1071,11 @@ def draw_pulley(msp, origin, d=100.0, D=200.0, b=20.0, n_grooves=1,
                      (cx + w / 2, cy + sign * R_hub),
                      dxfattribs={"layer": layer})
     # V 形槽（按槽数均布在轮缘宽度方向）
-    g_depth = (R_out - R_hub) * 0.35
-    gw = w / max(1, n_grooves) * 0.5
-    for i in range(max(1, int(n_grooves))):
-        gx = cx - w / 2 + w * (i + 0.5) / max(1, int(n_grooves))
+    slope = math.tan(math.radians(angle / 2))
+    g_depth = min((R_out - R_hub) * 0.35, 0.45 * w / n_grooves / slope)
+    gw = g_depth * slope
+    for i in range(n_grooves):
+        gx = cx - w / 2 + w * (i + 0.5) / n_grooves
         for sign in (-1, 1):
             msp.add_lwpolyline([
                 (gx - gw, cy + sign * R_out),
@@ -1018,8 +1090,8 @@ def draw_pulley(msp, origin, d=100.0, D=200.0, b=20.0, n_grooves=1,
             "layer": "文字-标题", "height": 3 * s, "style": "HZ"})
         t.set_placement((cx, cy - R_out - 5 * s),
                         align=TextEntityAlignment.MIDDLE_CENTER)
-    _add_params_text(msp, {"d": d, "D": D, "b": b, "槽数": n_grooves},
-                     ox, oy + 7 * s, s)
+    _add_params_text(msp, {"d": d, "D": D, "b": b, "槽数": n_grooves, "槽角": angle},
+                     cx + w / 2 + 5 * s, oy + 7 * s, s)
     _track_new_entities(tracker, msp, before)
     return (cx + R_out + 5 * s, cy - R_out - 10 * s)
 

@@ -310,12 +310,12 @@ def check_key_length(k_type: str = "B", L: float = 40.0) -> CheckResult:
     r = CheckResult(name=f"2D 平键 {k_type} L={L}")
     ms = _new_ms(1)
     mech.draw_key(ms, (0, 0), k_type=k_type, L=L, scale=1)
-    polys = list(ms.query("LWPOLYLINE"))
-    if not polys:
+    from ezdxf import bbox
+    bounds = bbox.extents(ms.query('*[layer=="粗实线"]'))
+    if not bounds.has_data:
         r.failures.append(("轮廓", "存在", "无"))
         return r
-    xs = [p[0] for p in polys[0]]
-    r.expect("键长", max(xs) - min(xs), L, tol=0.01)
+    r.expect("键长", bounds.size.x, L, tol=0.01)
     return r
 
 
@@ -336,30 +336,23 @@ def check_bevel_axes() -> CheckResult:
     return r
 
 
-def check_spring_coils(n: int = 8, d: float = 20.0, D: float = 60.0,
+def check_spring_coils(n: int = 8, d: float = 6.0, D: float = 60.0,
                        free_length: float = 80.0) -> CheckResult:
     """压缩弹簧：圈数生效（截面数随 n 变化）、簧丝不重叠。"""
     from ..standards import mechanical as mech
 
-    def build(nn):
-        ms = _new_ms(1)
-        mech.draw_compression_spring(ms, (0, 0), d=d, D=D, n=nn,
-                                     free_length=free_length, scale=1)
-        return [tuple(round(c, 6) for c in e.dxf.center)
-                for e in ms.query("CIRCLE")]
-
     r = CheckResult(name=f"2D 压缩弹簧 n={n}")
-    c8, c4 = build(8), build(4)
-    r.expect_true("圈数影响截面数（n=8 多于 n=4）", len(c8) > len(c4),
-                  f"n=8 → {len(c8)} 个，n=4 → {len(c4)} 个")
-    r.expect_true("簧丝截面中心互不重合",
-                  len(set(c8)) == len(c8),
-                  f"{len(c8)} 个 / {len(set(c8))} 唯一")
-    # v1.6.1：簧丝截面（圆）不得相交（原报告：丝径 20 mm、间距仅 12 mm）
     ms = _new_ms(1)
-    mech.draw_compression_spring(ms, (0, 0), d=d, D=D, n=n,
-                                 free_length=free_length, scale=1)
+    try:
+        mech.draw_compression_spring(ms, (0, 0), d=d, D=D, n=n,
+                                     free_length=free_length, scale=1)
+    except ValueError as exc:
+        r.expect_true("弹簧尺寸可实现", False, str(exc))
+        return r
     circles = list(ms.query("CIRCLE"))
+    r.expect_true("簧丝截面数", len(circles) == 2 * n, f"{len(circles)} 个，预期 {2*n}")
+    r.expect_true("簧丝直径", all(abs(2 * c.dxf.radius - d) < 1e-6 for c in circles),
+                  f"预期 {d} mm")
     worst = None
     for i in range(len(circles)):
         for j in range(i + 1, len(circles)):
@@ -458,7 +451,10 @@ def check_gear_slot_through(b: float = 25.0, m: float = 4.0,
     try:
         sec = bd.section(gear, section_by=bd.Plane.XY.offset(b / 2 - 0.1))
         outer = max(sec.faces(), key=lambda f: f.area).outer_wire()
-        min_r = min(math.hypot(v.X, v.Y) for v in outer.vertices())
+        radii = [math.hypot(v.X, v.Y) for v in outer.vertices()]
+        min_r = min(radii)
+        r.expect("齿根圆半径", min_r, m * (z - 2.5) / 2, tol=0.001)
+        r.expect("齿顶圆半径", max(radii), ra, tol=0.001)
         # 若齿槽贯穿，近端面必然出现齿槽缺口 → 最小半径明显小于齿顶圆
         r.expect_true("齿槽贯穿到端面",
                       min_r < ra * 0.99,
@@ -482,7 +478,9 @@ def run_all_mechanical_checks() -> List[CheckResult]:
         check_cam_lobes(1),
         check_bearing_balls(),
         check_bolt_assembly(),
+        check_key_length("A", 40),
         check_key_length("B", 40),
+        check_key_length("C", 40),
         check_bevel_axes(),
         check_spring_coils(8),
         check_pulley_is_not_spring(),

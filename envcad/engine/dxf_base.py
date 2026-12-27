@@ -203,7 +203,7 @@ class BBoxTracker:
 def new_drawing(scale: float = 100.0, setup_std: bool = True,
                 tracker: Optional[BBoxTracker] = None,
                 return_tracker: bool = False,
-                use_fixes: bool = True):
+                use_fixes: bool = True, dxfversion: str = "R2018"):
     """创建一张新图。
 
     scale: 出图比例倒数（1:100 → 100）。
@@ -213,7 +213,7 @@ def new_drawing(scale: float = 100.0, setup_std: bool = True,
 
     默认返回 (doc, dimstyle_name)，兼容旧调用。
     """
-    doc = ezdxf.new("R2018", setup=True)
+    doc = ezdxf.new(dxfversion, setup=True)
     doc.units = MM
 
     # 设置单位头变量

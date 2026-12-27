@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import traceback
@@ -80,7 +81,41 @@ DOMAIN_REGISTRY = _load_domains()
 
 
 
-def _run_domain_drawing(domain, func_name, params, out_dir, scale=100.0, cad=None):
+def _mechanical_sheet(draw_fn, params, info, scale):
+    """保持零件实物尺寸与标准纸幅，只调整出图比例和整体位置。"""
+    from ezdxf import bbox
+    from .engine.dxf_base import new_drawing
+    from .standards.frame import draw_frame, TITLE_H, TITLE_SCALE
+
+    if scale is not None and (not math.isfinite(scale) or scale <= 0):
+        raise ValueError("比例倒数须为正数")
+    scales = [scale] if scale is not None else [1, 2, 5, 10, 20, 50, 100]
+    functions = list(DOMAIN_REGISTRY["mechanical"]["functions"].values())
+    info.drawing_no = f"M{functions.index(draw_fn.__name__) + 1:02d}"
+    info.date = ""
+    for ratio in scales:
+        doc, _ = new_drawing(ratio)
+        ms = doc.modelspace()
+        draw_fn(ms, (0, 0), scale=ratio, **params)
+        content = list(ms)
+        bounds = bbox.extents(content, fast=True)
+        if not bounds.has_data:
+            raise ValueError("没有可绘制的零件")
+        info.scale_str = f"1:{ratio:g}"
+        x0, y0, x1, y1 = draw_frame(doc, ratio, info)
+        y0 += TITLE_H * TITLE_SCALE[info.size] * ratio
+        margin = 5 * ratio
+        if bounds.size.x + 2 * margin > x1 - x0 or bounds.size.y + 2 * margin > y1 - y0:
+            continue
+        dx = (x0 + x1) / 2 - bounds.center.x
+        dy = (y0 + y1) / 2 - bounds.center.y
+        for entity in content:
+            entity.translate(dx, dy, 0)
+        return doc
+    raise ValueError("零件超出可用图幅，请增大 --scale 或选择更大图纸")
+
+
+def _run_domain_drawing(domain, func_name, params, out_dir, scale=None, cad=None):
     """执行单个领域绘图任务。"""
     import importlib
     from .engine.dxf_base import new_drawing, save_dxf
@@ -99,25 +134,55 @@ def _run_domain_drawing(domain, func_name, params, out_dir, scale=100.0, cad=Non
     mod = importlib.import_module(dom["module"])
     draw_fn = getattr(mod, func_real)
 
-    doc, dim_name, tracker = new_drawing(scale, return_tracker=True)
-    msp = doc.modelspace()
-
     # 分离内部参数和绘图参数
     kwargs = dict(params or {})
     filename = kwargs.pop("_filename", f"{domain}_{func_name}.dxf")
-    kwargs.setdefault("scale", scale)
+    if domain == "mechanical":
+        scale = kwargs.pop("scale", scale)
+    elif scale is None:
+        scale = 100.0
 
     # 国标图框：所有 domain 出图默认套上 A2 横式（或 batch 指定的 paper/orientation）
     # 图框绘制后返回内框范围 (x0,y0,x1,y1)，domain 函数内容应画在框内。
-    from .standards.frame import draw_frame, FrameInfo, get_default_paper_size, get_default_orientation
+    from .standards.frame import FrameInfo, get_default_paper_size, get_default_orientation
     _frame_info = FrameInfo(
         title=f"{domain}.{func_name}",
         drawing_no=f"ENV-{domain.upper()[:3]}-{func_name[:4].upper()}",
-        scale_str=f"1:{int(scale)}",
+        scale_str="" if domain == "mechanical" else f"1:{scale:g}",
         project=domain,
         size=get_default_paper_size(),
         orientation=get_default_orientation(),
     )
+    if domain == "mechanical":
+        try:
+            doc = _mechanical_sheet(draw_fn, kwargs, _frame_info, scale)
+        except (TypeError, ValueError, OverflowError) as exc:
+            print(f"  [错误] {domain}.{func_name}: {exc}", file=sys.stderr)
+            return None
+        _size, _orient = _frame_info.size, _frame_info.orientation
+    else:
+        doc, _, tracker = new_drawing(scale, return_tracker=True)
+        kwargs.setdefault("scale", scale)
+        sheet = _domain_sheet(doc, tracker, draw_fn, kwargs, _frame_info, scale, domain, func_name)
+        if sheet is None:
+            return None
+        _size, _orient = sheet
+
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, filename)
+    save_dxf(doc, path)
+    print(f"  生成: {path}（图幅 {_size}-{('横' if _orient=='landscape' else '纵')}）")
+
+    if cad:
+        ok, msg = push_to_cad(path, cad=cad)
+        print(f"  {'推送成功' if ok else '推送失败'}: {msg}")
+
+    return path
+
+
+def _domain_sheet(doc, tracker, draw_fn, kwargs, _frame_info, scale, domain, func_name):
+    from .standards.frame import draw_frame, refit_frame
+    msp = doc.modelspace()
     _inner = draw_frame(doc, scale, _frame_info, tracker)
     x0, y0, x1, y1 = _inner
     # 内容基准点：内框内左上区域留 1% 边距，避免压到标题栏
@@ -139,10 +204,7 @@ def _run_domain_drawing(domain, func_name, params, out_dir, scale=100.0, cad=Non
         # origin / center / 未知：统一传元组
         _pos = (_content_origin,)
 
-    # v1.6.1：参数化注册表的字段名未必等于绘图函数的形参名（例如 key 的
-    # width/height/length，shaft 的 n_steps/keyway_width）。这里按函数签名
-    # 过滤掉不被接受的 kw，避免 TypeError 让整张图出不来；若函数有 **kwargs
-    # 则原样透传。过滤后无任何参数仍可调用（全部走默认值）。
+    # 其他领域保留对旧配置中额外字段的兼容处理。
     if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _sig.parameters.values()):
         _accepted = set(_params) - {"msp"}
         _dropped = [k for k in kwargs if k not in _accepted]
@@ -164,18 +226,7 @@ def _run_domain_drawing(domain, func_name, params, out_dir, scale=100.0, cad=Non
             return None
 
     # 保存（自适应图幅：若内容超出默认幅面，自动重选 A0~A4 重画框）
-    from .standards.frame import refit_frame
-    _size, _orient = refit_frame(doc, scale, _frame_info, tracker)
-    os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, filename)
-    save_dxf(doc, path)
-    print(f"  生成: {path}（图幅 {_size}-{('横' if _orient=='landscape' else '纵')}）")
-
-    if cad:
-        ok, msg = push_to_cad(path, cad=cad)
-        print(f"  {'推送成功' if ok else '推送失败'}: {msg}")
-
-    return path
+    return refit_frame(doc, scale, _frame_info, tracker)
 
 
 def _run_equip(args):
@@ -251,7 +302,7 @@ def _resolve_config_path(config_path):
     return config_path
 
 
-def _run_batch(config_path, out_dir, scale=100.0, cad=None):
+def _run_batch(config_path, out_dir, scale=None, cad=None, *, strict=False):
     """从 JSON 配置文件批量生成图纸。
 
     配置文件格式:
@@ -296,7 +347,15 @@ def _run_batch(config_path, out_dir, scale=100.0, cad=None):
     os.makedirs(out_dir, exist_ok=True)
     all_paths = []
 
+    from .standards import frame
+    defaults = frame.get_default_paper_size(), frame.get_default_orientation()
+    if not isinstance(tasks, list):
+        print("[错误] 批量配置应为对象或列表")
+        return []
     for i, task in enumerate(tasks):
+        if not isinstance(task, dict) or not isinstance(task.get("params", {}), dict):
+            print(f"[错误] 任务 {i+1} 或其 params 格式错误")
+            continue
         domain = task.get("domain", "")
         func_name = task.get("function", "")
         params = task.get("params", {})
@@ -306,23 +365,21 @@ def _run_batch(config_path, out_dir, scale=100.0, cad=None):
         params["_filename"] = filename
 
         # 每条任务可单独指定图幅/方向（覆盖命令行 --size/--orientation）
-        _paper = task.get("paper")
-        _orient = task.get("orientation")
-        if _paper or _orient:
-            from .standards.frame import (
-                set_default_paper_size, set_default_orientation)
-            if _paper:
-                set_default_paper_size(_paper)
-            if _orient:
-                set_default_orientation(_orient)
-
-        print(f"\n[{i+1}/{len(tasks)}] {domain}.{func_name} -> {filename}")
-        path = _run_domain_drawing(domain, func_name, params,
-                                    out_dir, scale=task_scale, cad=cad)
+        try:
+            frame.set_default_paper_size(task.get("paper") or defaults[0])
+            frame.set_default_orientation(task.get("orientation") or defaults[1])
+            print(f"\n[{i+1}/{len(tasks)}] {domain}.{func_name} -> {filename}")
+            path = _run_domain_drawing(domain, func_name, params,
+                                       out_dir, scale=task_scale, cad=cad)
+        finally:
+            frame.set_default_paper_size(defaults[0])
+            frame.set_default_orientation(defaults[1])
         if path:
             all_paths.append(path)
 
     print(f"\n完成 {len(all_paths)}/{len(tasks)} 张图 -> {out_dir}")
+    if strict and len(all_paths) != len(tasks):
+        return []
     return all_paths
 
 
@@ -367,7 +424,7 @@ def main(argv=None):
     batch_p = sub.add_parser("batch", help="JSON配置批量出图")
     batch_p.add_argument("--config", required=True, help="JSON配置文件路径")
     batch_p.add_argument("--out", default=DEFAULT_OUT_DIR)
-    batch_p.add_argument("--scale", type=float, default=100.0)
+    batch_p.add_argument("--scale", type=float, default=None)
     batch_p.add_argument("--cad", default=None,
                           help="推送到CAD：autocad/zwcad/gstarcad/bricscad")
     batch_p.add_argument("--size", default="A2",
@@ -388,7 +445,7 @@ def main(argv=None):
     dom_p.add_argument("domain", choices=list(DOMAIN_REGISTRY.keys()))
     dom_p.add_argument("--function", default=None, help="指定函数名")
     dom_p.add_argument("--out", default=DEFAULT_OUT_DIR)
-    dom_p.add_argument("--scale", type=float, default=100.0)
+    dom_p.add_argument("--scale", type=float, default=None)
     dom_p.add_argument("--cad", default=None)
     dom_p.add_argument("--size", default="A2",
                        choices=["A0", "A1", "A2", "A3", "A4"],
@@ -404,7 +461,7 @@ def main(argv=None):
     param_p = sub.add_parser("param", help="自然语言改参重出图（例：envcad param '层高3.6'）")
     param_p.add_argument("text", help="自然语言参数意图（例：絮凝池水深5m）")
     param_p.add_argument("--out", default=DEFAULT_OUT_DIR)
-    param_p.add_argument("--scale", type=float, default=100.0)
+    param_p.add_argument("--scale", type=float, default=None)
     param_p.add_argument("--size", default="A2",
                          choices=["A0", "A1", "A2", "A3", "A4"],
                          help="图幅尺寸（默认 A2）")
@@ -696,8 +753,8 @@ def main(argv=None):
         from .standards.frame import set_default_paper_size, set_default_orientation
         set_default_paper_size(args.size)
         set_default_orientation(args.orientation)
-        paths = _run_batch(args.config, args.out, args.scale, args.cad)
-        return 0
+        paths = _run_batch(args.config, args.out, args.scale, args.cad, strict=True)
+        return 0 if paths else 1
 
     elif args.command == "domain":
         from .standards.frame import set_default_paper_size, set_default_orientation
@@ -707,6 +764,8 @@ def main(argv=None):
             path = _run_domain_drawing(
                 args.domain, args.function, {},
                 args.out, args.scale, args.cad)
+            if not path:
+                return 1
             print(f"完成 1 张图 -> {args.out}")
         else:
             # 列出该领域所有函数
@@ -739,7 +798,12 @@ def main(argv=None):
     elif args.command == "verify":
         return _run_verify(args)
     elif args.command == "part":
-        _demo_part(args.out, args.teeth, args.module, args.ver, args.type)
+        try:
+            _demo_part(args.out, args.teeth, args.module, args.ver, args.type)
+        except ValueError as exc:
+            print(f"[错误] {exc}", file=sys.stderr)
+            return 1
+        return 0
     elif args.command == "linetype":
         _demo_linetype(args.out, args.ver)
     elif args.command == "component":
@@ -1276,7 +1340,7 @@ def _demo_part(out, teeth=19, module=5.0, ver="R2018", ptype="gear"):
         "pulley": 200.0,
     }.get(ptype, 100.0)
     scale = 1.0 if size_hint <= 120 else (2.0 if size_hint <= 260 else 5.0)
-    doc, _dim = new_drawing(scale=scale, use_fixes=True)
+    doc, _dim = new_drawing(scale=scale, use_fixes=True, dxfversion=ver)
     msp = doc.modelspace()
     if ptype == "gear":
         draw_spur_gear(msp, (50, 50), z=teeth, m=module, scale=scale)

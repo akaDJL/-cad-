@@ -175,44 +175,69 @@ def save_step(parts: List, path: str, label: str = "Assembly") -> str:
 # ═══════════════════════════════════════════
 
 def make_spur_gear_3d(m: float = 4.0, z: int = 20, b: float = 25.0,
-                      bore: Optional[float] = None, bd=None):
-    """直齿圆柱齿轮 3D（简化齿形：齿顶圆盘 + 等间距径向齿槽 + 中心孔）。
+                      bore: Optional[float] = None, bd=None,
+                      pressure_angle: float = 20.0):
+    """标准未变位直齿轮，Z 轴居中。m、b、bore 为 mm，压力角为度。
 
-    m=模数(mm), z=齿数, b=齿宽(mm), bore=中心孔径(默认 da*0.15)。
-    齿轮轴沿 Z，中心在原点。
-
-    v1.6 修复：
-      原实现把齿槽 Box(slot_w, b+2, slot_depth) 的宽度放在 X、齿宽放在 Y，
-      但轮坯 Cylinder 的轴沿 Z（轴向 = Z），所以 b+2 那一段根本没穿过齿宽，
-      齿槽未贯穿；且 Box 中心只移到 rf+slot_depth/2，径向未覆盖到齿顶外，
-      部分模型实际形成"封闭矩形孔"。
-      改为：槽沿 Z 取 b+4 保证贯穿，径向从 rf 一直切到 ra+2，
-      宽度 slot_w 沿切向。
+    用样条插值渐开线，齿顶和齿根用圆弧连接。基圆以下用径向直线
+    过渡，未模拟刀具生成的齿根过渡曲线、根切或侧隙。bore=0 表示实心。
     """
+    if not isinstance(z, int) or isinstance(z, bool) or z < 3:
+        raise ValueError("齿数须为 ≥ 3 的整数")
+    if not all(math.isfinite(x) and x > 0 for x in (m, b)) or not 0 < pressure_angle < 90:
+        raise ValueError("模数和齿宽须为正，压力角须在 (0, 90) 度之间")
+    rp = m * z / 2
+    ra, rf = rp + m, rp - 1.25 * m
+    rb = rp * math.cos(math.radians(pressure_angle))
+    bore = 0.3 * ra if bore is None else bore
+    if not 0 <= bore < 2 * rf:
+        raise ValueError("轴孔直径必须非负且小于齿根圆直径")
+
+    def roll(radius):
+        return math.sqrt(max(0.0, (radius / rb) ** 2 - 1))
+
+    def involute(t):
+        return t - math.atan(t)
+
+    pitch = math.tau / z
+    base_angle = pitch / 4 + involute(roll(rp))
+    t0, tp, ta = (roll(r) for r in (max(rb, rf), rp, ra))
+    root_angle = base_angle - involute(t0)
+    tip_angle = base_angle - involute(ta)
+    if not 0 < tip_angle < root_angle < pitch / 2:
+        raise ValueError("齿顶或齿根相交，请调整齿数或压力角")
+
+    # 分度圆为显式插值点，分度圆弧齿厚为 πm/2。
+    samples = [t0 + (tp - t0) * i / 12 for i in range(12)]
+    samples.extend(tp + (ta - tp) * i / 12 for i in range(13))
+    flank = [(rb * math.hypot(1, t), base_angle - involute(t)) for t in samples]
     bd = bd or _bd()
-    da = m * (z + 2)          # 齿顶圆直径
-    df = m * (z - 2.5)        # 齿根圆直径
-    ra, rf = da / 2, df / 2
-    bore = bore if bore is not None else da * 0.15
 
-    gear = bd.Cylinder(ra, b)
+    def point(radius, angle):
+        return bd.Vector(radius * math.cos(angle), radius * math.sin(angle), 0)
 
-    # 齿槽：沿 Z 贯穿齿宽，径向从齿根切到齿顶外
-    slot_w = m * 0.65               # 齿槽宽（近似）
-    radial_in = rf - 0.5            # 内端起于齿根内侧
-    radial_len = (ra + 2) - radial_in
+    edges = []
     for i in range(z):
-        angle = i * 360.0 / z
-        # Box(切向宽, 径向长, 轴向高)：X=切向, Y=径向, Z=轴向
-        slot = bd.Box(slot_w, radial_len, b + 4)
-        # 径向中心放在 radial_in + radial_len/2
-        slot = slot.moved(bd.Pos(0, radial_in + radial_len / 2, 0))
-        slot = slot.moved(bd.Rot(0, 0, angle))
-        gear -= slot
+        a = pitch * i
+        left = [point(r, a - theta) for r, theta in flank]
+        right = [point(r, a + theta) for r, theta in reversed(flank)]
+        if rb > rf + 1e-7:
+            edges.append(bd.Edge.make_line(point(rf, a - root_angle), left[0]))
+        edges.append(bd.Edge.make_spline(left))
+        edges.append(bd.Edge.make_three_point_arc(left[-1], point(ra, a), right[0]))
+        edges.append(bd.Edge.make_spline(right))
+        if rb > rf + 1e-7:
+            edges.append(bd.Edge.make_line(right[-1], point(rf, a + root_angle)))
+        edges.append(bd.Edge.make_three_point_arc(
+            point(rf, a + root_angle), point(rf, a + pitch / 2),
+            point(rf, a + pitch - root_angle)))
 
-    # 中心孔（轴向贯穿）
-    gear -= bd.Cylinder(bore / 2, b + 4)
-
+    holes = [bd.Wire.make_circle(bore / 2)] if bore else []
+    profile = bd.Face(bd.Wire(edges), holes)
+    gear = bd.Solid.extrude(profile, (0, 0, b)).moved(bd.Pos(0, 0, -b / 2))
+    valid = gear.is_valid
+    if not (valid() if callable(valid) else valid):
+        raise ValueError("齿轮实体无效，请检查几何参数")
     gear.label = f"直齿轮 m={m} z={z}"
     return gear
 
@@ -239,7 +264,7 @@ def make_stepped_shaft_3d(diameters: List[float], lengths: List[float],
     segments = []
     x = 0.0
     for dia, length in zip(diameters, lengths):
-        if dia <= 0 or length <= 0:
+        if not all(math.isfinite(v) and v > 0 for v in (dia, length)):
             raise ValueError(f"阶梯轴段参数必须为正：直径={dia}、长度={length}")
         seg = bd.Cylinder(dia / 2, length, rotation=(0, 90, 0))  # 轴沿 X
         seg = seg.moved(bd.Pos(x + length / 2, 0, 0))
