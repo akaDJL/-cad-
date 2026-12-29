@@ -510,6 +510,8 @@ def run_all_mechanical_checks() -> List[CheckResult]:
     for _fn, _args, _name, _kw in [
         (st.make_stepped_shaft_3d, ([40, 55, 40, 30], [60, 35, 45, 25]),
          "3D 阶梯轴 165×55×55", {"expect_size": (165, 55, 55)}),
+        (st.make_key_3d, ("A", 8, 7, 32),
+         "3D 圆头平键 32×8×7", {"expect_size": (32, 8, 7)}),
         (st.make_cyl_tank_3d, (100, 200), "3D 圆筒罐 D100 H200",
          {"expect_solids": 1}),
     ]:

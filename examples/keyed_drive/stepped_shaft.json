@@ -1,0 +1,18 @@
+{
+  "diameters": [
+    24,
+    30,
+    38,
+    25
+  ],
+  "lengths": [
+    30,
+    48,
+    32,
+    35
+  ],
+  "keyway_segment": 2,
+  "keyway_length": 32,
+  "keyway_width": 8,
+  "keyway_depth": 4
+}

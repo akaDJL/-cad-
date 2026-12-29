@@ -20,6 +20,7 @@ from typing import List, Optional, Tuple
 from ezdxf.enums import TextEntityAlignment
 
 from ..utils import _r, _tri
+from ..engine.part_geometry import bore_slot, gear_profile, shaft_geometry, key_dimensions
 
 
 def _positive(**dimensions):
@@ -58,62 +59,98 @@ def _center_line(msp, cx, cy, length, direction="h", s=100.0):
 # 齿轮 — GB/T 4459.2
 # ═══════════════════════════════════════════════
 
+def _gear_outline(msp, cx, cy, profile, layer):
+    """齿面用渐开线插值点连线，齿顶与齿根用 DXF bulge 精确表示圆弧。"""
+    points = []
+
+    def vertex(radius, angle, sweep=0):
+        points.append((cx + radius * math.cos(angle), cy + radius * math.sin(angle),
+                       math.tan(sweep / 4)))
+
+    for i in range(profile.teeth):
+        a = i * profile.pitch
+        root = profile.root_angle
+        if profile.radial_transition:
+            vertex(profile.rf, a - root)
+        for r, theta in profile.flank[:-1]:
+            vertex(r, a - theta)
+        tip = profile.flank[-1][1]
+        vertex(profile.ra, a - tip, 2 * tip)
+        for r, theta in reversed(profile.flank[1:]):
+            vertex(r, a + theta)
+        if profile.radial_transition:
+            vertex(profile.rb, a + root)
+        vertex(profile.rf, a + root, profile.pitch - 2 * root)
+    msp.add_lwpolyline(points, format="xyb", close=True, dxfattribs={"layer": layer})
+
+
 def draw_spur_gear(msp, origin, m=5.0, z=20, b=25.0,
                    scale=100.0, label="", params=None,
-                   layer="粗实线", tracker=None):
-    """直齿圆柱齿轮简化画法（侧视图：分度圆+齿顶圆+齿根圆+键槽）。
-
-    v1.6 修复：几何按 1:1 实物毫米绘制，只有字高/行距乘 scale。
-    原实现把 d/2 也乘了 scale，导致同一齿轮在 scale=1/5/100 下相差 10^4 倍。
-    v1.6.1：齿宽 b 参与图形（右侧齿宽示意条），改 b 图形与参数文字均可见变化。
-    """
-    s = scale                      # 仅用于字高与间距
+                   layer="粗实线", tracker=None, bore=None, pressure_angle=20.0,
+                   detailed=False, keyway_width=None, keyway_depth=None):
+    """直齿轮端视图和轴向视图。bore=0 表示实心，detailed=True 绘制渐开线轮廓。"""
+    s = scale
     before = len(msp)
     ox, oy = _r(*origin)
-    _count(z, "齿数", 3)
-    _positive(m=m, b=b)
-    d = m * z
-    da = d + 2 * m
-    df = d - 2.5 * m
-    if params:
-        da = params.get("da", da); df = params.get("df", df); d = params.get("d", d)
-
-    if not 0 < df < d < da:
-        raise ValueError("应满足 0 < 齿根圆直径 < 分度圆直径 < 齿顶圆直径")
-    r, ra, rf = d / 2, da / 2, df / 2      # 实物半径（mm）
+    profile = gear_profile(m, z, b, bore, pressure_angle)
+    r, ra, rf = profile.rp, profile.ra, profile.rf
+    if params and any(name in params for name in ("d", "da", "df")):
+        # 兼容旧简图的自定义直径，仅适用于简化模式。
+        if detailed:
+            raise ValueError("详细齿形由模数和齿数确定，不能另行覆盖直径")
+        r = params.get("d", 2 * r) / 2
+        ra = params.get("da", 2 * ra) / 2
+        rf = params.get("df", 2 * rf) / 2
+        if not profile.bore / 2 < rf < r < ra:
+            raise ValueError("应满足 轴孔直径 < 齿根圆直径 < 分度圆直径 < 齿顶圆直径")
+    slot = bore_slot(profile.bore, rf, keyway_width, keyway_depth)
     cx, cy = ox + ra + 5 * s, oy
-
-    _center_line(msp, cx, cy, da + 4 * s, "h", s)
-    _center_line(msp, cx, cy, da + 4 * s, "v", s)
-    msp.add_circle((cx, cy), ra, dxfattribs={"layer": layer})
+    _center_line(msp, cx, cy, 2 * ra + 4 * s, "h", s)
+    _center_line(msp, cx, cy, 2 * ra + 4 * s, "v", s)
+    if detailed:
+        _gear_outline(msp, cx, cy, profile, layer)
+    else:
+        msp.add_circle((cx, cy), ra, dxfattribs={"layer": layer})
+        msp.add_circle((cx, cy), rf, dxfattribs={"layer": "细实线"})
     msp.add_circle((cx, cy), r, dxfattribs={"layer": "中心线", "linetype": "CENTER"})
-    # 齿根圆（细实线 3/4 圈）
-    pts_f = [(cx + rf * math.cos(math.radians(a)),
-              cy + rf * math.sin(math.radians(a))) for a in range(0, 271, 5)]
-    msp.add_lwpolyline(pts_f, close=False, dxfattribs={"layer": "细实线"})
-    # 键槽
-    kw, kh = 0.06 * da, 0.04 * da
-    msp.add_lwpolyline([
-        (cx - kw, cy + ra - kh), (cx + kw, cy + ra - kh),
-        (cx + kw, cy + ra), (cx - kw, cy + ra),
-    ], close=True, dxfattribs={"layer": layer})
-    # 齿宽示意条（右侧，宽 = b，高 = 0.12*da）：让 b 可见、可测
-    bw_x = cx + ra + 2 * s
-    bh_y = 0.12 * da
-    msp.add_lwpolyline([
-        (bw_x, cy - bh_y / 2), (bw_x + b, cy - bh_y / 2),
-        (bw_x + b, cy + bh_y / 2), (bw_x, cy + bh_y / 2),
-    ], close=True, dxfattribs={"layer": "细实线"})
+    if slot:
+        w, y, top = slot.half_width, slot.chord_y, slot.top_y
+        bulge = math.tan((math.pi - math.atan2(w, y)) / 4)
+        msp.add_lwpolyline([(cx - w, cy + y, bulge), (cx, cy - profile.bore / 2, bulge),
+                            (cx + w, cy + y, 0), (cx + w, cy + top, 0), (cx - w, cy + top, 0)],
+                           format="xyb", close=True, dxfattribs={"layer": layer})
+    elif profile.bore:
+        msp.add_circle((cx, cy), profile.bore / 2, dxfattribs={"layer": layer})
+
+    # 右侧轴向视图：宽度 b、高度 da，孔的投影为两条虚线。
+    x = cx + ra + 10 * s
+    msp.add_lwpolyline([(x, cy - ra), (x + b, cy - ra),
+                        (x + b, cy + ra), (x, cy + ra)],
+                       close=True, dxfattribs={"layer": layer})
+    _center_line(msp, x + b / 2, cy, b + 4 * s, "h", s)
+    for sign in (-1, 1):
+        for radius, style in ((r, "CENTER"), (rf, "CONTINUOUS"), (profile.bore / 2, "DASHED")):
+            if radius:
+                y = cy + sign * radius
+                msp.add_line((x, y), (x + b, y), dxfattribs={
+                    "layer": "中心线" if style == "CENTER" else "细实线", "linetype": style})
+
+    if slot:
+        y = cy + slot.top_y
+        msp.add_line((x, y), (x + b, y), dxfattribs={"layer": "细实线", "linetype": "DASHED"})
 
     if label:
         t = msp.add_text(label, dxfattribs={
             "layer": "文字-标题", "height": 3 * s, "style": "HZ"})
-        t.set_placement((cx, cy - ra - 4 * s),
-                        align=TextEntityAlignment.MIDDLE_CENTER)
-    _add_params_text(msp, params or {"m": str(m), "z": str(z), "b": str(b)},
-                     cx - ra, cy + ra + 13 * s, s)
+        t.set_placement((cx, cy - ra - 4 * s), align=TextEntityAlignment.MIDDLE_CENTER)
+    notes = {"m": m, "z": z, "b": b, "轴孔": f"{profile.bore:g}", "压力角": f"{pressure_angle:g}°"}
+    if slot:
+        notes.update({"槽宽": keyway_width, "槽深": keyway_depth})
+    if params:
+        notes.update({k: v for k, v in params.items() if k not in notes})
+    _add_params_text(msp, notes, cx - ra, cy + ra + (len(notes) * 2.5 + 4) * s, s)
     _track_new_entities(tracker, msp, before)
-    return (cx + ra + b + 4 * s, cy - ra - 10 * s)
+    return (x + b + 4 * s, cy - ra - 10 * s)
 
 
 def draw_helical_gear(msp, origin, m=5.0, z=20, b=25.0, beta=15.0,
@@ -263,7 +300,8 @@ def draw_stepped_shaft(msp, origin, diameters=None, lengths=None,
                        length=None, diameter=None,
                        scale=100.0, label="", params=None,
                        layer="粗实线", tracker=None, n_steps=None,
-                       keyway_width=None, keyway_depth=None):
+                       keyway_width=None, keyway_depth=None, keyway_length=None,
+                       keyway_segment=None, with_keyway=None):
     """阶梯轴（多段圆柱 + 倒角/退刀槽 + 中心孔 + 键槽）。
     diameters=[40,55,40,30](mm), lengths=[60,35,45,25](mm)。
     length: 仅给总长时按比例缩放各段（参数化入口 "轴长150mm"）。
@@ -279,49 +317,16 @@ def draw_stepped_shaft(msp, origin, diameters=None, lengths=None,
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
-    if n_steps is not None:
-        _count(n_steps, "轴段数")
-        if any(v is not None and len(v) != n_steps for v in (diameters, lengths)):
-            raise ValueError("轴段数与给定的直径或长度列表不符")
-        if lengths is None:
-            lengths = [150.0 / n_steps] * n_steps
-        if diameters is None and diameter is None:
-            diameter = 30.0
-    if diameter is not None and diameters is not None:
-        raise ValueError("请只指定 diameter 或 diameters 之一")
-    if diameters is None: diameters = [40, 55, 40, 30]
-    if lengths is None: lengths = [60, 35, 45, 25]
-    diameters = [float(x) for x in diameters]
-    lengths = [float(x) for x in lengths]
-    # 参数化单值入口：轴径/轴长
-    if diameter is not None:
-        diameters = [float(diameter)] * len(lengths)
-    if length is not None:
-        _positive(length=length)
-        tot = sum(lengths)
-        if tot <= 0:
-            raise ValueError("阶梯轴 lengths 之和必须为正")
-        lengths = [l * float(length) / tot for l in lengths]
-    if not diameters or not lengths:
-        raise ValueError("阶梯轴 diameters/lengths 不能为空")
-    if len(diameters) != len(lengths):
-        raise ValueError(
-            f"阶梯轴直径段数({len(diameters)})与长度段数({len(lengths)})不一致")
-    for dia, segment in zip(diameters, lengths):
-        _positive(diameter=dia, length=segment)
-    has_slot = len(diameters) >= 2 or keyway_width is not None or keyway_depth is not None
-    if has_slot:
-        index = min(1, len(diameters) - 1)
-        hw2 = diameters[index] / 2
-        kw = lengths[index] * 0.3  # 轴向槽长的一半
-        kh = hw2 * 0.15 if keyway_depth is None else keyway_depth
-        _positive(keyway_depth=kh)
-        if kh >= hw2:
-            raise ValueError("键槽深度必须小于该段轴半径")
-        if keyway_width is not None:
-            _positive(keyway_width=keyway_width)
-            if keyway_width / 2 > math.sqrt(kh * (2 * hw2 - kh)):
-                raise ValueError("键槽宽度超过槽底处的轴截面弦长")
+    # 单独调用二维简图时保留旧版默认键槽。联合出图显式指定是否开槽。
+    if with_keyway is None and all(v is None for v in
+                                   (keyway_width, keyway_depth, keyway_length, keyway_segment)):
+        count = n_steps if n_steps is not None else (len(lengths) if lengths is not None else 4)
+        with_keyway = count >= 2
+    spec = shaft_geometry(diameters, lengths, length=length, diameter=diameter, n_steps=n_steps,
+                          keyway_width=keyway_width, keyway_depth=keyway_depth,
+                          keyway_length=keyway_length, keyway_segment=keyway_segment,
+                          with_keyway=with_keyway)
+    diameters, lengths = spec.diameters, spec.lengths
 
     x = ox; y_mid = oy; half_w_max = max(diameters) / 2
     pts_upper = [(x, y_mid)]
@@ -345,19 +350,19 @@ def draw_stepped_shaft(msp, origin, diameters=None, lengths=None,
                 msp.add_line((boundary, oy - diameters[i] / 2),
                              (boundary, oy + diameters[i] / 2),
                              dxfattribs={"layer": "细实线", "linetype": "CENTER"})
-    if has_slot:
-        x_kc = ox + sum(lengths[:index]) + lengths[index] * 0.5
-        msp.add_lwpolyline([
-            (x_kc - kw, y_mid + hw2 - kh), (x_kc + kw, y_mid + hw2 - kh),
-            (x_kc + kw, y_mid + hw2), (x_kc - kw, y_mid + hw2),
-        ], close=True, dxfattribs={"layer": "细实线"})
-        if keyway_width is not None:
-            y = oy + half_w_max + 5 * s
-            msp.add_lwpolyline([(x_kc - kw, y), (x_kc + kw, y),
-                                (x_kc + kw, y + keyway_width), (x_kc - kw, y + keyway_width)],
-                               close=True, dxfattribs={"layer": layer})
-            _add_params_text(msp, {"键槽宽": keyway_width, "键槽深": kh},
-                             x_kc + kw + 3 * s, y + keyway_width, s)
+    if spec.slot:
+        slot = spec.slot
+        x_kc = ox + slot.center
+        left, right = x_kc - slot.length / 2, x_kc + slot.length / 2
+        top = y_mid + slot.radius
+        bottom = top - slot.depth
+        msp.add_lwpolyline([(left, bottom), (right, bottom), (right, top), (left, top)],
+                           close=True, dxfattribs={"layer": "细实线"})
+        y = oy + half_w_max + 5 * s
+        msp.add_lwpolyline([(left, y), (right, y), (right, y + slot.width),
+                            (left, y + slot.width)], close=True, dxfattribs={"layer": layer})
+        _add_params_text(msp, {"槽长": f"{slot.length:g}", "槽宽": f"{slot.width:g}",
+                               "槽深": f"{slot.depth:g}"}, right + 3 * s, y + max(6 * s, slot.width), s)
     # 中心孔符号
     ch_r = min(1.5 * s, diameters[0] / 4)
     msp.add_lwpolyline([(ox, oy - ch_r), (ox - ch_r * 1.5, oy), (ox, oy + ch_r)],
@@ -512,11 +517,7 @@ def draw_key(msp, origin, k_type="A", b=10.0, h=8.0, L=40.0,
     s = scale
     before = len(msp)
     ox, oy = _r(*origin)
-    if width is not None: b = float(width)
-    if height is not None: h = float(height)
-    if length is not None: L = float(length)
-    if key_type is not None: k_type = key_type
-    _positive(b=b, h=h, L=L)
+    k_type, b, h, L = key_dimensions(k_type, b, h, L, width, height, length, key_type)
     bw, bh, bl = b, h, L
 
     if k_type == "woodruff":
@@ -525,7 +526,7 @@ def draw_key(msp, origin, k_type="A", b=10.0, h=8.0, L=40.0,
                            close=True, dxfattribs={"layer": layer})
         msp.add_arc((ox + bl / 2, oy), bw * 0.8, 180, 0,
                     dxfattribs={"layer": "细实线"})
-    elif k_type in ("A", "B", "C"):
+    else:
         # 俯视图可测长度 L、宽度 b，侧视图可测高度 h。
         if k_type == "B":
             msp.add_lwpolyline([(ox, oy), (ox + bl, oy),
@@ -535,8 +536,6 @@ def draw_key(msp, origin, k_type="A", b=10.0, h=8.0, L=40.0,
             rr = bw / 2
             left = ox + rr if k_type == "A" else ox
             right = ox + bl - rr
-            if right <= left:
-                raise ValueError("键长不足以容纳圆头")
             for y in (oy, oy + bw):
                 msp.add_line((left, y), (right, y), dxfattribs={"layer": layer})
             if k_type == "A":
@@ -548,8 +547,6 @@ def draw_key(msp, origin, k_type="A", b=10.0, h=8.0, L=40.0,
         msp.add_lwpolyline([(ox, top), (ox + bl, top),
                             (ox + bl, top - bh), (ox, top - bh)],
                            close=True, dxfattribs={"layer": layer})
-    else:
-        raise ValueError("键型须为 A、B、C 或 woodruff")
 
     if label:
         t = msp.add_text(label, dxfattribs={

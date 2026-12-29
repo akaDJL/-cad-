@@ -21,6 +21,8 @@ import math
 import os
 from typing import List, Optional, Tuple
 
+from .part_geometry import bore_slot, gear_profile, shaft_geometry, key_dimensions
+
 
 def _bd():
     """惰性导入 build123d，未安装时给出明确提示。"""
@@ -176,41 +178,16 @@ def save_step(parts: List, path: str, label: str = "Assembly") -> str:
 
 def make_spur_gear_3d(m: float = 4.0, z: int = 20, b: float = 25.0,
                       bore: Optional[float] = None, bd=None,
-                      pressure_angle: float = 20.0):
+                      pressure_angle: float = 20.0, *, keyway_width=None, keyway_depth=None):
     """标准未变位直齿轮，Z 轴居中。m、b、bore 为 mm，压力角为度。
 
     用样条插值渐开线，齿顶和齿根用圆弧连接。基圆以下用径向直线
     过渡，未模拟刀具生成的齿根过渡曲线、根切或侧隙。bore=0 表示实心。
     """
-    if not isinstance(z, int) or isinstance(z, bool) or z < 3:
-        raise ValueError("齿数须为 ≥ 3 的整数")
-    if not all(math.isfinite(x) and x > 0 for x in (m, b)) or not 0 < pressure_angle < 90:
-        raise ValueError("模数和齿宽须为正，压力角须在 (0, 90) 度之间")
-    rp = m * z / 2
-    ra, rf = rp + m, rp - 1.25 * m
-    rb = rp * math.cos(math.radians(pressure_angle))
-    bore = 0.3 * ra if bore is None else bore
-    if not 0 <= bore < 2 * rf:
-        raise ValueError("轴孔直径必须非负且小于齿根圆直径")
-
-    def roll(radius):
-        return math.sqrt(max(0.0, (radius / rb) ** 2 - 1))
-
-    def involute(t):
-        return t - math.atan(t)
-
-    pitch = math.tau / z
-    base_angle = pitch / 4 + involute(roll(rp))
-    t0, tp, ta = (roll(r) for r in (max(rb, rf), rp, ra))
-    root_angle = base_angle - involute(t0)
-    tip_angle = base_angle - involute(ta)
-    if not 0 < tip_angle < root_angle < pitch / 2:
-        raise ValueError("齿顶或齿根相交，请调整齿数或压力角")
-
-    # 分度圆为显式插值点，分度圆弧齿厚为 πm/2。
-    samples = [t0 + (tp - t0) * i / 12 for i in range(12)]
-    samples.extend(tp + (ta - tp) * i / 12 for i in range(13))
-    flank = [(rb * math.hypot(1, t), base_angle - involute(t)) for t in samples]
+    profile = gear_profile(m, z, b, bore, pressure_angle)
+    pitch, flank, root_angle = profile.pitch, profile.flank, profile.root_angle
+    ra, rf, bore = profile.ra, profile.rf, profile.bore
+    slot = bore_slot(bore, rf, keyway_width, keyway_depth)
     bd = bd or _bd()
 
     def point(radius, angle):
@@ -221,20 +198,28 @@ def make_spur_gear_3d(m: float = 4.0, z: int = 20, b: float = 25.0,
         a = pitch * i
         left = [point(r, a - theta) for r, theta in flank]
         right = [point(r, a + theta) for r, theta in reversed(flank)]
-        if rb > rf + 1e-7:
+        if profile.radial_transition:
             edges.append(bd.Edge.make_line(point(rf, a - root_angle), left[0]))
         edges.append(bd.Edge.make_spline(left))
         edges.append(bd.Edge.make_three_point_arc(left[-1], point(ra, a), right[0]))
         edges.append(bd.Edge.make_spline(right))
-        if rb > rf + 1e-7:
+        if profile.radial_transition:
             edges.append(bd.Edge.make_line(right[-1], point(rf, a + root_angle)))
         edges.append(bd.Edge.make_three_point_arc(
             point(rf, a + root_angle), point(rf, a + pitch / 2),
             point(rf, a + pitch - root_angle)))
 
-    holes = [bd.Wire.make_circle(bore / 2)] if bore else []
-    profile = bd.Face(bd.Wire(edges), holes)
-    gear = bd.Solid.extrude(profile, (0, 0, b)).moved(bd.Pos(0, 0, -b / 2))
+    if slot:
+        w, y, top = slot.half_width, slot.chord_y, slot.top_y
+        a, c = (-w, y, 0), (w, y, 0)
+        d, e = (w, top, 0), (-w, top, 0)
+        holes = [bd.Wire([
+            bd.Edge.make_three_point_arc(a, (0, -bore / 2, 0), c),
+            bd.Edge.make_line(c, d), bd.Edge.make_line(d, e), bd.Edge.make_line(e, a)])]
+    else:
+        holes = [bd.Wire.make_circle(bore / 2)] if bore else []
+    face = bd.Face(bd.Wire(edges), holes)
+    gear = bd.Solid.extrude(face, (0, 0, b)).moved(bd.Pos(0, 0, -b / 2))
     valid = gear.is_valid
     if not (valid() if callable(valid) else valid):
         raise ValueError("齿轮实体无效，请检查几何参数")
@@ -242,30 +227,13 @@ def make_spur_gear_3d(m: float = 4.0, z: int = 20, b: float = 25.0,
     return gear
 
 
-def make_stepped_shaft_3d(diameters: List[float], lengths: List[float],
-                          bd=None):
-    """阶梯轴 3D（多段圆柱，轴沿 X，从左到右）。
-
-    diameters=[40,55,40,30](mm), lengths=[60,35,45,25](mm)。
-
-    v1.6 修复：
-      1) 原实现 zip() 会静默截断长度不匹配的输入（如 diameters 4 项、
-         lengths 3 项），生成错误的轴而不报错。改为严格校验并抛 ValueError；
-      2) 各段圆柱合并为单一实体后再返回，保证 solids() == 1。
-    """
+def make_stepped_shaft_3d(diameters=None, lengths=None, bd=None, **params):
+    """沿 X 的阶梯轴，槽从 +Z 面切入，槽宽沿 Y。默认无键槽。"""
+    spec = shaft_geometry(diameters, lengths, **params)
     bd = bd or _bd()
-    if len(diameters) != len(lengths):
-        raise ValueError(
-            f"阶梯轴直径段数与长度段数不一致：diameters {len(diameters)} 段、"
-            f"lengths {len(lengths)} 段，两者必须相同")
-    if not diameters:
-        raise ValueError("阶梯轴至少需要一段直径/长度")
-
     segments = []
     x = 0.0
-    for dia, length in zip(diameters, lengths):
-        if not all(math.isfinite(v) and v > 0 for v in (dia, length)):
-            raise ValueError(f"阶梯轴段参数必须为正：直径={dia}、长度={length}")
+    for dia, length in zip(spec.diameters, spec.lengths):
         seg = bd.Cylinder(dia / 2, length, rotation=(0, 90, 0))  # 轴沿 X
         seg = seg.moved(bd.Pos(x + length / 2, 0, 0))
         segments.append(seg)
@@ -274,13 +242,35 @@ def make_stepped_shaft_3d(diameters: List[float], lengths: List[float],
     shaft = segments[0]
     for seg in segments[1:]:
         shaft = shaft + seg
-    # 合并为单一实体（+ 运算可能留下共面分解，做一次 fuse 化）
-    try:
-        shaft = shaft.clean()
-    except Exception:
-        pass
+    if spec.slot:
+        slot = spec.slot
+        # 刀块上表面超出圆柱，槽底准确位于 R-depth，轴向不越过轴肩。
+        cutter = bd.Box(slot.length, slot.width, slot.depth + 1)
+        z = slot.radius - slot.depth + (slot.depth + 1) / 2
+        shaft = shaft - cutter.moved(bd.Pos(slot.center, 0, z))
+    shaft = shaft.clean()
     shaft.label = "阶梯轴"
     return shaft
+
+
+def make_key_3d(k_type="A", b=10.0, h=8.0, L=40.0, bd=None, *,
+                width=None, height=None, length=None, key_type=None):
+    """平键长度沿 X、宽度沿 Y、高度沿 Z，左端 x=0，底面 z=0。"""
+    kind, b, h, L = key_dimensions(k_type, b, h, L, width, height, length, key_type)
+    if kind == "woodruff":
+        raise ValueError("三维平键仅支持 A、B、C 型")
+    bd = bd or _bd()
+    radius = b / 2
+    left = radius if kind == "A" else 0
+    right = L if kind == "B" else L - radius
+    a, b1 = (left, -radius, 0), (right, -radius, 0)
+    c, d = (right, radius, 0), (left, radius, 0)
+    line, arc = bd.Edge.make_line, bd.Edge.make_three_point_arc
+    edges = [line(a, b1), line(b1, c) if kind == "B" else arc(b1, (L, 0, 0), c),
+             line(c, d), arc(d, (0, 0, 0), a) if kind == "A" else line(d, a)]
+    key = bd.Solid.extrude(bd.Face(bd.Wire(edges)), (0, 0, h))
+    key.label = f"{kind} 型平键 {b}×{h}×{L}"
+    return key
 
 
 def make_cyl_tank_3d(d: float, h: float, wall: float = 6.0,
@@ -360,6 +350,7 @@ def make_rect_tube_frame_3d(l: float, w: float, tube: float = 50.0,
 PART_MAKERS = {
     "spur_gear": make_spur_gear_3d,
     "stepped_shaft": make_stepped_shaft_3d,
+    "key": make_key_3d,
     "cyl_tank": make_cyl_tank_3d,
     "rect_frame": make_rect_tube_frame_3d,
 }

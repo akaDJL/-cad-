@@ -81,40 +81,6 @@ DOMAIN_REGISTRY = _load_domains()
 
 
 
-def _mechanical_sheet(draw_fn, params, info, scale):
-    """保持零件实物尺寸与标准纸幅，只调整出图比例和整体位置。"""
-    from ezdxf import bbox
-    from .engine.dxf_base import new_drawing
-    from .standards.frame import draw_frame, TITLE_H, TITLE_SCALE
-
-    if scale is not None and (not math.isfinite(scale) or scale <= 0):
-        raise ValueError("比例倒数须为正数")
-    scales = [scale] if scale is not None else [1, 2, 5, 10, 20, 50, 100]
-    functions = list(DOMAIN_REGISTRY["mechanical"]["functions"].values())
-    info.drawing_no = f"M{functions.index(draw_fn.__name__) + 1:02d}"
-    info.date = ""
-    for ratio in scales:
-        doc, _ = new_drawing(ratio)
-        ms = doc.modelspace()
-        draw_fn(ms, (0, 0), scale=ratio, **params)
-        content = list(ms)
-        bounds = bbox.extents(content, fast=True)
-        if not bounds.has_data:
-            raise ValueError("没有可绘制的零件")
-        info.scale_str = f"1:{ratio:g}"
-        x0, y0, x1, y1 = draw_frame(doc, ratio, info)
-        y0 += TITLE_H * TITLE_SCALE[info.size] * ratio
-        margin = 5 * ratio
-        if bounds.size.x + 2 * margin > x1 - x0 or bounds.size.y + 2 * margin > y1 - y0:
-            continue
-        dx = (x0 + x1) / 2 - bounds.center.x
-        dy = (y0 + y1) / 2 - bounds.center.y
-        for entity in content:
-            entity.translate(dx, dy, 0)
-        return doc
-    raise ValueError("零件超出可用图幅，请增大 --scale 或选择更大图纸")
-
-
 def _run_domain_drawing(domain, func_name, params, out_dir, scale=None, cad=None):
     """执行单个领域绘图任务。"""
     import importlib
@@ -155,7 +121,10 @@ def _run_domain_drawing(domain, func_name, params, out_dir, scale=None, cad=None
     )
     if domain == "mechanical":
         try:
-            doc = _mechanical_sheet(draw_fn, kwargs, _frame_info, scale)
+            from .engine.model_export import mechanical_sheet
+            index = list(dom["functions"].values()).index(func_real) + 1
+            _frame_info.drawing_no = f"M{index:02d}"
+            doc = mechanical_sheet(draw_fn, kwargs, _frame_info, scale)
         except (TypeError, ValueError, OverflowError) as exc:
             print(f"  [错误] {domain}.{func_name}: {exc}", file=sys.stderr)
             return None
@@ -409,7 +378,7 @@ DEFAULT_OUT_DIR = os.path.join(os.path.expanduser("~"), "Desktop", "envcad-outpu
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="envcad",
-        description="环保工程制图集成插件 v1.5（全领域+批量）")
+        description="envcad 工程制图与机械建模")
 
     sub = ap.add_subparsers(dest="command")
 
@@ -479,6 +448,17 @@ def main(argv=None):
     annotate_p.add_argument("--gdt", action="store_true", help="附加机械: 焊接符号/粗糙度/形位公差")
     annotate_p.add_argument("-r", "--recursive", action="store_true", help="批目录时递归子目录")
     annotate_p.add_argument("--ver", default="R2018", help="DXF版本 R2010/R2013/R2018")
+    model_p = sub.add_parser("model", help="用一组尺寸生成并回读校验机械 DXF / STEP")
+    model_p.add_argument("kind", choices=["spur_gear", "stepped_shaft", "key"])
+    source = model_p.add_mutually_exclusive_group()
+    source.add_argument("--params", help="JSON 参数对象")
+    source.add_argument("--config", help="包含参数对象的 UTF-8 JSON 文件")
+    model_p.add_argument("--format", choices=["dxf", "step", "both"], default="both")
+    model_p.add_argument("--size", choices=["A0", "A1", "A2", "A3", "A4"], default="A2")
+    model_p.add_argument("--orientation", choices=["portrait", "landscape"], default="landscape")
+    model_p.add_argument("--scale", type=float, help="DXF 出图比例倒数，默认自动选择")
+    model_p.add_argument("--out", default=DEFAULT_OUT_DIR)
+
     part_p = sub.add_parser("part", help="一键零件示例")
     part_p.add_argument("--out", default=DEFAULT_OUT_DIR)
     part_p.add_argument("--teeth", type=int, default=19, help="齿轮齿数")
@@ -797,6 +777,20 @@ def main(argv=None):
         return _run_annotate(args)
     elif args.command == "verify":
         return _run_verify(args)
+    elif args.command == "model":
+        from pathlib import Path
+        from .engine.model_export import export_model
+        try:
+            raw = Path(args.config).read_text(encoding="utf-8-sig") if args.config else args.params
+            params = {} if raw is None else json.loads(raw)
+            paths = export_model(args.kind, params, args.out, fmt=args.format,
+                                 scale=args.scale, size=args.size, orientation=args.orientation)
+        except (ValueError, TypeError, ImportError, OSError, OverflowError, RuntimeError) as exc:
+            print(f"[建模失败] {exc}", file=sys.stderr)
+            return 1
+        for path in paths:
+            print(f"已生成并校验 {path}")
+        return 0
     elif args.command == "part":
         try:
             _demo_part(args.out, args.teeth, args.module, args.ver, args.type)
@@ -1302,11 +1296,13 @@ def _run_verify(args):
     report = format_report(results)
     if getattr(args, "quiet", False):
         failed = [r for r in results if not r.ok]
+        for result in results:
+            for warning in result.warnings:
+                print(f"[提示] {warning}", file=sys.stderr)
         if failed:
             print("\n".join(r.summary() for r in failed))
         else:
-            print(f"全部通过（{len(results)} 组 / "
-                  f"{sum(r.passed for r in results)} 项断言）")
+            print(f"已执行的 {sum(r.passed for r in results)} 项断言全部通过")
     else:
         print(report)
     return 0 if all(r.ok for r in results) else 1

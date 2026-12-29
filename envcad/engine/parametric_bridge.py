@@ -115,6 +115,8 @@ PARAM_REGISTRY: Dict[str, Dict[str, Dict[str, Tuple[str, str, Any]]]] = {
             "m":               ("float",  "模数 mm",          5.0),
             "z":               ("int",    "齿数",             20),
             "b":               ("float",  "齿宽 mm",          25.0),
+            "pressure_angle":  ("float",  "压力角 (°)",       20.0),
+            "bore":            ("float",  "轴孔直径 mm",      None),
         },
         "shaft": {
             "diameter":        ("float",  "轴径 mm",          30.0),
@@ -122,6 +124,8 @@ PARAM_REGISTRY: Dict[str, Dict[str, Dict[str, Tuple[str, str, Any]]]] = {
             "n_steps":         ("int",    "轴段数",           3),
             "keyway_width":    ("float",  "键槽宽 mm",        8.0),
             "keyway_depth":    ("float",  "键槽深 mm",        4.0),
+            "keyway_length":   ("float",  "键槽长 mm",        None),
+            "keyway_segment":  ("int",    "键槽所在段",        None),
         },
         "key": {
             "width":           ("float",  "键宽 mm",          10.0),
@@ -334,6 +338,9 @@ _CN_PARAM_ALIASES = {
     "轴孔":    "shaft_diameter","轴孔直径": "shaft_diameter",
     "轴径":    "diameter",      "轴直径":   "diameter",
     "轴长":    "length",        "轴长度":   "length",
+    "键槽长":  "keyway_length", "键槽长度": "keyway_length",
+    "键槽所在段": "keyway_segment", "键槽段号": "keyway_segment",
+    "齿轮轴孔": "bore", "齿轮孔径": "bore", "齿轮内径": "bore",
     "键槽宽":  "keyway_width",  "键槽宽度": "keyway_width",
     "键槽深":  "keyway_depth",  "键槽深度": "keyway_depth",
     "内径":    "inner_d",       "轴承内径": "inner_d",
@@ -538,9 +545,10 @@ def _mechanical_value(text, param, kind):
         if unit or suffix.startswith(("°", "度")) or value <= 0 or not value.is_integer():
             return None
         return int(value)
-    if param in ("beta", "groove_angle"):
+    if param in ("beta", "groove_angle", "pressure_angle"):
         return None if unit else value
-    if kind != "float" or value <= 0 or suffix.startswith(("°", "度")) or (param == "q" and unit):
+    if (kind != "float" or value < 0 or (value == 0 and param != "bore")
+            or suffix.startswith(("°", "度")) or (param == "q" and unit)):
         return None
     value *= units.get(unit, 1)
     return value if math.isfinite(value) else None
@@ -698,6 +706,9 @@ def apply_and_redraw(intent: dict, out_dir: str, scale: Optional[float] = None
         print(f"  [参数化] 函数 {domain}.{func_name} 无此参数: {param}")
         print(f"    可用参数: {list(params.keys())}")
         return None
+
+    if domain == "mechanical" and func_name == "spur_gear" and param == "pressure_angle":
+        params["detailed"] = True
 
     # 调用绘图引擎
     try:

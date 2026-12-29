@@ -80,7 +80,36 @@ from envcad.components.pool import RectPoolParams   # 参数化池体
 p = RectPoolParams(length=8000, width=6000, inlet_il=-0.800)
 ```
 
-## 机械建模（v1.6.2）
+## 机械建模（v1.7.0）
+
+### 同一零件输出 DXF 和 STEP
+
+在项目根目录运行。示例参数在 [examples/keyed_drive](examples/keyed_drive) 中。安装 STEP 依赖后可以一次生成三张零件图、三个单件模型和一个三件装配模型。
+
+```powershell
+python -m pip install -e ".[step]"
+python examples/keyed_drive/assemble.py out
+```
+
+单独出图可用 `envcad model`，参数文件是单个 JSON 对象。默认同时输出两种格式，也支持 `--format step` 或 `--format dxf`。只生成 DXF 时仅需核心依赖。
+
+```powershell
+envcad model spur_gear --config examples/keyed_drive/spur_gear.json --out out
+envcad model stepped_shaft --config examples/keyed_drive/stepped_shaft.json --out out
+envcad model key --config examples/keyed_drive/key.json --format dxf --out out
+```
+
+| 零件 | 参数与方向 | 示例 |
+| --- | --- | --- |
+| `spur_gear` | `m` 模数、`z` 齿数、`b` 齿宽、`pressure_angle` 压力角（度）、`bore` 孔径。可同时指定 `keyway_width` 和 `keyway_depth`，从孔顶沿 +Y 开通槽 | m4、20 齿、齿宽 32、轴孔 30、槽宽 8、槽深 3.3 |
+| `stepped_shaft` | 轴沿 X，`diameters` 与 `lengths` 为等长数组。`keyway_segment` 从 1 开始计数，`keyway_length` 在所选轴段居中，`keyway_width` 沿 Y，`keyway_depth` 从 +Z 表面量起 | 第 2 段直径 30，槽长 32、槽宽 8、槽深 4 |
+| `key` | `key_type` 为 A 双圆头、B 双方头或 C 单圆头，`length`、`width`、`height` 分别沿 X、Y、Z | B 型平键 32 × 8 × 7 |
+
+- 线性尺寸以 mm 计。联合模式默认模数 4，不传轴槽参数时生成无槽轴。原有二维简图入口沿用默认模数 5 和多段轴示意键槽。
+- `model` 命令在写入目标文件前回读 DXF 并检查单位及图元，回读 STEP 并检查单实体、有效性、包围盒与体积。目标文件以零件类型命名，重复运行会替换同名文件。
+- 样例装配检查三对实体的相交体积。额定尺寸下键顶留隙 0.3 mm。该示例未定义轴向定位、公差配合、加工圆角或承载能力。详细 DXF 齿面以折线连接渐开线采样点，STEP 使用样条插值。
+
+### 简图与参数修改
 
 在仓库根目录安装可选的三维依赖后，可运行以下示例。
 
